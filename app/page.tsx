@@ -12,6 +12,7 @@ const SCENARIOS = [
   { id: "student", icon: "🎓", title: "Student discount", who: "Store asks: student?", hides: "College, enrollment no., marks" },
   { id: "income50k", icon: "🏠", title: "Income check — loan / rent", who: "Landlord asks: income above ₹50k?", hides: "Exact salary, employer, bank details" },
   { id: "medicine", icon: "💊", title: "Medicine taken — family", who: "Family asks: medicine taken today?", hides: "Health note, diagnosis, full record" },
+  { id: "bank", icon: "🏦", title: "Bank account opening / loan check", who: "Bank asks: income above limit + age 18+ + city? Normal way: salary slip, bank statement and Aadhaar copies stored by the bank. Sealed way: proof shows only Income above limit YES + Age 18+ YES.", hides: "Salary slip, bank statement, account number, exact income, exact date of birth" },
 ];
 
 const emptyProfile: Profile = { name: "", dob: "2000-01-01", state: "Karnataka", city: "", income: 60000, student: true, medicineTaken: true, healthNote: "" };
@@ -44,6 +45,7 @@ const CLAIMS = [
   { id: "karnataka", label: "Lives in Karnataka", raw: (p: Profile) => p.state + "/" + p.city, check: (p: Profile) => p.state.trim().toLowerCase() === "karnataka", hidden: "City and full address" },
   { id: "student", label: "Is a student", raw: (p: Profile) => String(p.student), check: (p: Profile) => p.student, hidden: "College / enrollment details" },
   { id: "medicine", label: "Medicine taken today", raw: (p: Profile) => String(p.medicineTaken) + p.healthNote, check: (p: Profile) => p.medicineTaken, hidden: "Health note and medical details" },
+  { id: "bank", label: "Bank check: Income above ₹50,000/month AND Age 18+", raw: (p: Profile) => String(p.income) + "|" + p.dob, check: (p: Profile) => p.income > 50000 && age(p.dob) >= 18, hidden: "Salary slip, bank statement, account number, exact income, exact date of birth" },
 ];
 
 export default function Page() {
@@ -61,6 +63,7 @@ export default function Page() {
   const [expiryMin, setExpiryMin] = useState(2);
   const [verifierChallenge, setVerifierChallenge] = useState("");
   const [challengeInput, setChallengeInput] = useState("");
+  const [codeError, setCodeError] = useState("");
   const [nowTick, setNowTick] = useState(Date.now());
   const [secondCheck, setSecondCheck] = useState<any>(null);
   const [proofText, setProofText] = useState("");
@@ -194,7 +197,14 @@ export default function Page() {
   }
   async function createProof() {
     if (!profile) { setMsg("Unlock your vault first, then create a proof."); setTab("vault"); return; }
-    if (!/^\d{4}$/.test(challengeInput.trim())) { setMsg("Ask the verifier for their 4-digit challenge code and enter it here. This stops you sharing an old Yes proof with a friend."); return; }
+    if (!/^\d{4}$/.test(challengeInput.trim())) {
+      const err = "⚠️ Enter the verifier's 4-digit code first — in the big box at the top of this Create Proof tab. Ask the shop / bank verifier screen for this code. Without the code, no proof is created. This stops sharing an old Yes proof with a friend.";
+      setCodeError(err); setMsg(err);
+      document.getElementById("verifier-code-input")?.focus();
+      document.getElementById("verifier-code-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    setCodeError("");
     const { text } = await issueProofFor(profile, claimId, expiryMin, undefined, challengeInput.trim());
     setProofText(text); setVerifyInput(text);
     addAudit("Proof created", CLAIMS.find((c) => c.id === claimId)?.label || claimId);
@@ -331,11 +341,18 @@ export default function Page() {
             <li><b>Step 4:</b> Sharing test: verify same proof again → <b>ALREADY USED</b>. A friend cannot reuse your Yes. Raw data never revealed. {demoStep >= 4 ? "✅" : ""}</li>
           </ol>
           <button className="btn green" onClick={runDemo}>▶ Run full demo now</button>
+          <div className="codebox" style={{ marginTop: 16 }}>
+            <label htmlFor="demo-code-input">🔢 Verifier code used in demo / scenario (auto-filled for demo)</label>
+            <input id="demo-code-input" inputMode="numeric" maxLength={4} value={challengeInput} onChange={(e) => setChallengeInput(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="e.g. 4821" />
+            <p className="note" style={{ margin: "8px 0 0" }}><b>In real life:</b> shop / bank verifier shows this 4-digit code on their screen. You enter it in the <b>Create Proof</b> tab, in the big box at the top. Demo fills it for you so you can see where it goes.</p>
+            <button className="btn ghost" onClick={() => setTab("create")}>Go to Create Proof tab → enter verifier code there</button>
+          </div>
           {proofText && <><h3>Proof created in demo (share this, not the document)</h3><div className="mono">{proofText}</div><button className="btn ghost" onClick={() => copyText(proofText)}>Copy proof</button></>}
           {verifyResult?.payload && <div className={verifyResult.status.startsWith("VALID") ? "ok" : "bad"} style={{ marginTop: 14 }}><div className="big">{verifyResult.status}</div><p>{verifyResult.payload.claimLabel}: <b>{verifyResult.payload.result ? "YES" : "NO"}</b> · Expires {new Date(verifyResult.payload.expiry).toLocaleString()}</p><p>Not revealed: exact date of birth, name, income, city, health note.</p><p>Holder: <b>{verifyResult.payload.holderHint || "-"}</b> · Challenge: <b>{verifyResult.payload.challenge || "-"}</b> · One-time: <b>YES</b>{lastProof && <> · Expires in <b>{countdown}</b></>}</p></div>}
           {secondCheck && <div className="warn" style={{ marginTop: 14 }}><div className="big">Sharing test: {secondCheck.status}</div><p>Same Yes proof shown again — by you or shared to a friend — does not work a second time.</p></div>}
           {cipherPreview && <><h3>What a server / company would see (ciphertext only)</h3><div className="mono">{cipherPreview.slice(0, 420)}…</div></>}
-          <h3>Real-world scenarios — one tap each</h3>
+          <h3>Real-world scenarios — one tap each (including 🏦 Bank)</h3>
+          <p className="note"><b>🏦 Bank example:</b> Bank asks income + age + city for account opening / loan. Normal way: you give salary slip, bank statement and Aadhaar copies — bank stores them. <b>Sealed way:</b> proof shows only <b>Income above limit YES + Age 18+ YES</b> — no salary slip, no account number, no date of birth.</p>
           <div className="grid">
             {SCENARIOS.map((sc) => (
               <div className="scenario" key={sc.id}>
@@ -406,10 +423,15 @@ export default function Page() {
       {tab === "create" && (
         <section className="card">
           <h2>🧾 Create Proof</h2>
-          <p className="note">Pick one fact. Proof contains only claim result (Yes/No), expiry, random nonce, and SHA-256 hash commitment. Raw value stays in your vault.</p>
-          <div className="warn"><b>Anti-sharing flow:</b> 1) Verifier opens Verify tab and shows their 4-digit code. 2) You enter that code here. 3) You create proof. 4) Verifier scans — VALID once. An old Yes shared to a friend has the wrong code and is already used, so it fails.</div>
-          <label>Verifier challenge code (4 digits, ask the verifier)</label>
-          <input inputMode="numeric" maxLength={4} value={challengeInput} onChange={(e) => setChallengeInput(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="e.g. 4821" style={{ fontSize: 28, letterSpacing: 6, textAlign: "center", fontWeight: 900 }} />
+          <div className="codebox" id="verifier-code-box">
+            <label htmlFor="verifier-code-input">🔢 STEP 1 — Enter verifier&apos;s 4-digit code</label>
+            <input id="verifier-code-input" inputMode="numeric" maxLength={4} value={challengeInput} onChange={(e) => { setChallengeInput(e.target.value.replace(/\D/g, "").slice(0, 4)); setCodeError(""); }} placeholder="e.g. 4821" autoComplete="one-time-code" />
+            <p className="note" style={{ margin: "8px 0 0" }}>Ask the <b>shop / bank verifier screen</b> for this code. The verifier sees it in the <b>Verify Proof</b> tab: “Verifier code — tell user to enter this”. Type those 4 digits in this big box, then pick a claim below and tap Create proof.</p>
+            {codeError && <div className="bad" style={{ marginTop: 12 }}><b>{codeError}</b></div>}
+            {challengeInput.length === 4 && !codeError && <p className="note" style={{ margin: "8px 0 0" }}>✅ Code entered: <b>{challengeInput}</b> — now pick claim below and tap Create proof.</p>}
+          </div>
+          <p className="note">STEP 2 — Pick one fact. Proof contains only claim result (Yes/No), expiry, random nonce, and SHA-256 hash commitment. Raw value stays in your vault. <b>🏦 Bank claim</b> proves Income above ₹50,000/month AND Age 18+ together — no salary slip, no account number, no DOB.</p>
+          <div className="warn"><b>Anti-sharing flow:</b> 1) Verifier opens Verify tab and shows their 4-digit code. 2) You enter that code in the big box above. 3) You create proof. 4) Verifier scans — VALID once. An old Yes shared to a friend has the wrong code and is already used, so it fails.</div>
           <label>Claim</label>
           <select value={claimId} onChange={(e) => { setClaimId(e.target.value); if (e.target.value === "age18" || e.target.value === "student") setExpiryMin(2); }}>{CLAIMS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
           <label>Expiry (age / student default: 2 minutes)</label>
@@ -424,7 +446,7 @@ export default function Page() {
       {tab === "verify" && (
         <section className="card">
           <h2>✅ Verify Proof</h2>
-          <div className="qrbox"><p className="note" style={{ margin: 0 }}>Verifier: show this code to the person. They must enter it when creating their proof.</p><div style={{ fontSize: 56, fontWeight: 900, letterSpacing: 10 }}>{verifierChallenge || "----"}</div><button className="btn ghost" onClick={() => { rotateChallenge(); setMsg("New verifier challenge code generated. Old proofs will now fail with WRONG CHALLENGE."); }}>↻ New code</button><p className="small">Code changes automatically after every VALID proof, so an old Yes cannot be reused for the next person.</p></div>
+          <div className="qrbox"><p className="note" style={{ margin: 0 }}><b>🔢 Verifier code — tell user to enter this</b></p><p className="note" style={{ margin: "6px 0 0" }}>Shop / bank verifier: show these 4 digits to the person. They type it in <b>Create Proof tab → big box at top: “Enter verifier&apos;s 4-digit code”</b>, then create proof.</p><div style={{ fontSize: 64, fontWeight: 900, letterSpacing: 12 }}>{verifierChallenge || "----"}</div><button className="btn ghost" onClick={() => { rotateChallenge(); setMsg("New verifier challenge code generated. Old proofs will now fail with WRONG CHALLENGE."); }}>↻ New code</button><p className="small">Code changes automatically after every VALID proof, so an old Yes cannot be reused for the next person.</p></div>
           <p className="note">Verifier pastes / scans proof. They see only claim, Yes/No, holder hint, expiry and hash. One-time: second scan → ALREADY USED. Wrong challenge → INVALID. Tamper test: change one character → INVALID.</p>
           <label>Proof code</label>
           <textarea value={verifyInput} onChange={(e) => setVerifyInput(e.target.value)} placeholder="SEALED1...." />

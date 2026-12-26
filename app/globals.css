@@ -48,3 +48,6 @@ table{width:100%;border-collapse:collapse;min-width:560px}
 th,td{border:1px solid #e2e0f0;padding:12px;text-align:left;line-height:1.45}
 th{background:#eef2ff;color:#3730a3}
 @media print{.tabs,.lang,.btn{display:none!important}.wrap{max-width:100%}}
+.codebox{background:#fff7e0;border:3px solid #f59e0b;border-radius:18px;padding:18px;margin:14px 0;box-shadow:0 8px 22px rgba(245,158,11,.18)}
+.codebox label{font-size:20px;color:#7a3a00;margin:0 0 10px}
+.codebox input{font-size:34px;letter-spacing:10px;text-align:center;font-weight:900;padding:16px;border:3px solid #f59e0b;background:#fff}
