@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 
 type Profile = { name: string; dob: string; state: string; city: string; income: number; student: boolean; medicineTaken: boolean; healthNote: string };
-type ProofPayload = { v: number; id: string; claimId: string; claimLabel: string; result: boolean; expiry: number; issuedAt: number; nonce: string; commitment: string; hash: string };
+type ProofPayload = { v: number; id: string; claimId: string; claimLabel: string; result: boolean; expiry: number; issuedAt: number; nonce: string; commitment: string; hash: string; challenge?: string; holderHint?: string; oneTime?: boolean };
 type Issued = ProofPayload & { revoked: boolean };
 type Audit = { time: number; action: string; detail: string };
 type Verification = { time: number; status: string; claimLabel: string; proofId: string };
@@ -58,7 +58,11 @@ export default function Page() {
   const [vaultExists, setVaultExists] = useState(false);
   const [msg, setMsg] = useState("");
   const [claimId, setClaimId] = useState("age18");
-  const [expiryMin, setExpiryMin] = useState(60);
+  const [expiryMin, setExpiryMin] = useState(2);
+  const [verifierChallenge, setVerifierChallenge] = useState("");
+  const [challengeInput, setChallengeInput] = useState("");
+  const [nowTick, setNowTick] = useState(Date.now());
+  const [secondCheck, setSecondCheck] = useState<any>(null);
   const [proofText, setProofText] = useState("");
   const [verifyInput, setVerifyInput] = useState("");
   const [verifyResult, setVerifyResult] = useState<any>(null);
@@ -79,7 +83,11 @@ export default function Page() {
     : { badge: "Privacy & Data Sovereignty Track", title: "Prove Without Revealing", sub: "Store personal data encrypted on your own device. Share only a proof of one fact — age 18+, income, student status — never the raw document.", demo: "Judge Demo Mode", vault: "My Vault", create: "Create Proof", verify: "Verify Proof" };
 
   useEffect(() => {
+    const tick = setInterval(() => setNowTick(Date.now()), 1000);
     try {
+      let ch = localStorage.getItem("sealed_verifier_challenge") || "";
+      if (!/^\d{4}$/.test(ch)) { ch = String(Math.floor(1000 + Math.random() * 9000)); localStorage.setItem("sealed_verifier_challenge", ch); }
+      setVerifierChallenge(ch);
       const v = localStorage.getItem("sealed_vault");
       if (v) { setVaultExists(true); setCipherPreview(JSON.parse(v).ct || ""); }
       setIssued(JSON.parse(localStorage.getItem("sealed_issued") || "[]"));
@@ -96,6 +104,7 @@ export default function Page() {
         }, 300);
       }
     } catch {}
+    return () => clearInterval(tick);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -111,6 +120,13 @@ export default function Page() {
       localStorage.setItem("sealed_verifications", JSON.stringify(next)); return next;
     });
   }
+  function rotateChallenge() {
+    const ch = String(Math.floor(1000 + Math.random() * 9000));
+    localStorage.setItem("sealed_verifier_challenge", ch); setVerifierChallenge(ch); return ch;
+  }
+  function usedProofIds(): string[] { try { return JSON.parse(localStorage.getItem("sealed_used_proofs") || "[]"); } catch { return []; } }
+  const remainingMs = lastProof ? lastProof.expiry - nowTick : 0;
+  const countdown = lastProof ? (remainingMs <= 0 ? "EXPIRED" : Math.floor(remainingMs / 60000) + ":" + String(Math.floor((remainingMs % 60000) / 1000)).padStart(2, "0")) : "";
   async function makeQrAndLink(text: string) {
     const link = window.location.origin + window.location.pathname + "#proof=" + encodeURIComponent(text);
     setShareLink(link);
@@ -123,7 +139,7 @@ export default function Page() {
   }
   function proofCardText() {
     if (!lastProof) return proofText;
-    return ["SEALED — PROOF CARD", "Prove Without Revealing", "", "Claim: " + lastProof.claimLabel, "Result: " + (lastProof.result ? "YES" : "NO"), "Expires: " + new Date(lastProof.expiry).toLocaleString(), "Proof ID: " + lastProof.id, "SHA-256 commitment: " + lastProof.commitment, "Nonce: " + lastProof.nonce, "", "Share link: " + shareLink, "", "Proof code:", proofText, "", "Raw data NOT in this proof: name, exact DOB, exact income, address, health note.", "Honest prototype: hash-commitment selective disclosure, not a full ZK-SNARK yet."].join("\n");
+    return ["SEALED — PROOF CARD", "Prove Without Revealing", "", "Claim: " + lastProof.claimLabel, "Result: " + (lastProof.result ? "YES" : "NO"), "Expires: " + new Date(lastProof.expiry).toLocaleString(), "Proof ID: " + lastProof.id, "One-time use: YES — second verification shows ALREADY USED", "Verifier challenge: " + (lastProof.challenge || "-"), "Holder hint: " + (lastProof.holderHint || "-"), "SHA-256 commitment: " + lastProof.commitment, "Nonce: " + lastProof.nonce, "", "Share link: " + shareLink, "", "Proof code:", proofText, "", "Raw data NOT in this proof: name, exact DOB, exact income, address, health note.", "Honest prototype: hash-commitment selective disclosure, not a full ZK-SNARK yet."].join("\n");
   }
 
   async function createVaultWith(p: Profile, pw: string) {
@@ -162,11 +178,13 @@ export default function Page() {
     setProfile(form); setCipherPreview(enc.ct); setMsg("✅ Profile re-encrypted and saved as ciphertext only.");
   }
 
-  async function issueProofFor(p: Profile, cid: string, minutes: number, baseIssued?: Issued[]) {
+  async function issueProofFor(p: Profile, cid: string, minutes: number, baseIssued?: Issued[], challenge?: string) {
     const claim = CLAIMS.find((c) => c.id === cid)!;
     const nonce = hex(crypto.getRandomValues(new Uint8Array(12)));
     const commitment = await sha256Hex(claim.id + "|" + claim.raw(p) + "|" + nonce);
-    const payload: Omit<ProofPayload, "hash"> = { v: 1, id: hex(crypto.getRandomValues(new Uint8Array(8))), claimId: claim.id, claimLabel: claim.label, result: claim.check(p), expiry: Date.now() + minutes * 60000, issuedAt: Date.now(), nonce, commitment };
+    const deviceHash = (await sha256Hex(navigator.userAgent + "|" + navigator.language + "|" + screen.width + "x" + screen.height)).slice(0, 6);
+    const holderHint = (p.name.trim()[0] || "?").toUpperCase() + "••• · device " + deviceHash;
+    const payload: Omit<ProofPayload, "hash"> = { v: 2, id: hex(crypto.getRandomValues(new Uint8Array(8))), claimId: claim.id, claimLabel: claim.label, result: claim.check(p), expiry: Date.now() + minutes * 60000, issuedAt: Date.now(), nonce, commitment, challenge: challenge || verifierChallenge || localStorage.getItem("sealed_verifier_challenge") || "", holderHint, oneTime: true };
     const hash = await sha256Hex(JSON.stringify(payload));
     const full: ProofPayload = { ...payload, hash };
     const text = "SEALED1." + b64urlEncode(JSON.stringify(full));
@@ -176,10 +194,11 @@ export default function Page() {
   }
   async function createProof() {
     if (!profile) { setMsg("Unlock your vault first, then create a proof."); setTab("vault"); return; }
-    const { text } = await issueProofFor(profile, claimId, expiryMin);
+    if (!/^\d{4}$/.test(challengeInput.trim())) { setMsg("Ask the verifier for their 4-digit challenge code and enter it here. This stops you sharing an old Yes proof with a friend."); return; }
+    const { text } = await issueProofFor(profile, claimId, expiryMin, undefined, challengeInput.trim());
     setProofText(text); setVerifyInput(text);
     addAudit("Proof created", CLAIMS.find((c) => c.id === claimId)?.label || claimId);
-    setMsg("✅ Proof created. It contains only Yes/No, expiry, nonce and hash commitment — no raw data.");
+    setMsg("✅ One-time proof created for verifier challenge " + challengeInput.trim() + ". It works once, for this verifier, before expiry — sharing it to a friend will fail.");
   }
 
   async function verifyProofText(text: string, baseIssued?: Issued[]) {
@@ -190,11 +209,18 @@ export default function Page() {
       const recomputed = await sha256Hex(JSON.stringify(rest));
       const registry = baseIssued || issued;
       const record = registry.find((i) => i.id === payload.id);
+      const currentChallenge = localStorage.getItem("sealed_verifier_challenge") || verifierChallenge;
       let status = "VALID";
       if (recomputed !== hash) status = "INVALID — TAMPERED";
       else if (record?.revoked) status = "REVOKED";
       else if (Date.now() > payload.expiry) status = "EXPIRED";
+      else if (payload.oneTime && usedProofIds().includes(payload.id)) status = "ALREADY USED";
+      else if (!payload.challenge || payload.challenge !== currentChallenge) status = "INVALID — WRONG CHALLENGE";
       else if (!payload.result) status = "VALID PROOF, CLAIM IS NO";
+      if (status.startsWith("VALID") && payload.oneTime) {
+        localStorage.setItem("sealed_used_proofs", JSON.stringify([payload.id, ...usedProofIds()].slice(0, 200)));
+        rotateChallenge();
+      }
       return { status, payload };
     } catch { return { status: "INVALID — NOT A SEALED PROOF", payload: null }; }
   }
@@ -228,28 +254,34 @@ export default function Page() {
     setPassword("demo1234");
     let a = addAudit("Demo vault created", "Sample person, clearly labeled demo data");
     setDemoStep(2); setMsg("Demo Step 2/4: Issuing Age 18+ proof — date of birth stays sealed…");
-    const { text } = await issueProofFor(sampleProfile, "age18", 60, []);
+    const demoChallenge = rotateChallenge(); setChallengeInput(demoChallenge);
+    const { text } = await issueProofFor(sampleProfile, "age18", 2, [], demoChallenge);
     setProofText(text); setVerifyInput(text);
     setDemoStep(3); setMsg("Demo Step 3/4: Verifier checks proof…");
     const freshIssued: Issued[] = JSON.parse(localStorage.getItem("sealed_issued") || "[]");
     const r = await verifyProofText(text, freshIssued);
     setVerifyResult(r); recordVerification(r);
+    const again = await verifyProofText(text, freshIssued);
+    setSecondCheck(again); recordVerification(again);
     setDemoStep(4);
     addAudit("Demo proof verified", r.status, a);
-    setMsg("✅ Demo complete: Verifier saw Age 18+ = YES. Exact date of birth was never shared.");
+    setMsg("✅ Demo complete: Verifier saw Age 18+ = YES, DOB never shared. Sharing test: same proof verified again → " + again.status + ". A friend cannot reuse your Yes.");
     setTab("demo");
   }
 
   async function runScenario(sc: typeof SCENARIOS[number]) {
     setScenarioTitle(sc.title); setClaimId(sc.id); setTab("demo");
     await createVaultWith(sampleProfile, "demo1234"); setPassword("demo1234");
-    const { text } = await issueProofFor(sampleProfile, sc.id, 60, []);
+    const scChallenge = rotateChallenge(); setChallengeInput(scChallenge);
+    const { text } = await issueProofFor(sampleProfile, sc.id, (sc.id === "age18" || sc.id === "student") ? 2 : 10, [], scChallenge);
     setProofText(text); setVerifyInput(text);
     const fresh: Issued[] = JSON.parse(localStorage.getItem("sealed_issued") || "[]");
     const r = await verifyProofText(text, fresh);
-    setVerifyResult(r); recordVerification(r); setDemoStep(4);
+    setVerifyResult(r); recordVerification(r);
+    const again2 = await verifyProofText(text, fresh);
+    setSecondCheck(again2); recordVerification(again2); setDemoStep(4);
     addAudit("Scenario demo", sc.title + " → " + r.status);
-    setMsg("✅ " + sc.title + ": verifier saw only YES/NO. Hidden: " + sc.hides + ". Scan the QR or open the share link to verify on another phone.");
+    setMsg("✅ " + sc.title + ": verifier saw only YES/NO. Hidden: " + sc.hides + ". One-time + challenge-bound: sharing this Yes to a friend → " + again2.status + ".");
   }
   const fieldsNotShared = issued.length * 7;
   const validCount = verifications.filter((v) => v.status.startsWith("VALID")).length;
@@ -269,12 +301,12 @@ export default function Page() {
           <div className="stat"><b>AES-GCM</b><span>real encryption in browser</span></div>
           <div className="stat"><b>0 raw data</b><span>shared in a proof</span></div>
           <div className="stat"><b>Yes / No</b><span>only what verifier sees</span></div>
-          <div className="stat"><b>Revoke</b><span>consent you control</span></div>
+          <div className="stat"><b>One-time</b><span>proof cannot be shared to a friend</span></div>
         </div>
         <div className="steps3">
           <div className="step"><span>1</span><b>🔐 Lock data in your vault</b><p>Encrypted on your device. No server copy.</p></div>
-          <div className="step"><span>2</span><b>🧾 Share one proof / QR</b><p>Only Yes/No + expiry + hash. No document.</p></div>
-          <div className="step"><span>3</span><b>✅ Verifier checks in seconds</b><p>VALID or INVALID. Raw data never travels.</p></div>
+          <div className="step"><span>2</span><b>🔢 Enter verifier challenge code</b><p>Verifier shows 4 digits. Your proof is made only for them, only now.</p></div>
+          <div className="step"><span>3</span><b>✅ Verifier scans once</b><p>VALID once. Second scan: ALREADY USED. Sharing fails.</p></div>
         </div>
         <button className="btn green" onClick={runDemo}>▶ {t.demo} — one tap</button>
         <p className="small">Honest prototype: hash-commitment selective disclosure with real Web Crypto. Not a full ZK-SNARK yet — roadmap below. No fake claims.</p>
@@ -294,13 +326,14 @@ export default function Page() {
           <p className="note">Problem: Every KYC / age / income check forces people to share full documents. Companies store copies, leaks happen, data is over-shared forever.</p>
           <ol className="note">
             <li><b>Step 1:</b> Sample person data is encrypted into a vault (AES-GCM). {demoStep >= 1 ? "✅" : ""}</li>
-            <li><b>Step 2:</b> Issue “Age 18+” proof. Date of birth is NOT in the proof. {demoStep >= 2 ? "✅" : ""}</li>
+            <li><b>Step 2:</b> Verifier shows a 4-digit challenge code. Issue Age 18+ proof with that code, valid 2 minutes, one-time only. DOB is NOT in the proof. {demoStep >= 2 ? "✅" : ""}</li>
             <li><b>Step 3:</b> Verifier checks proof → VALID, Yes, expiry. {demoStep >= 3 ? "✅" : ""}</li>
-            <li><b>Step 4:</b> Raw DOB, name, income, health note — never revealed. {demoStep >= 4 ? "✅" : ""}</li>
+            <li><b>Step 4:</b> Sharing test: verify same proof again → <b>ALREADY USED</b>. A friend cannot reuse your Yes. Raw data never revealed. {demoStep >= 4 ? "✅" : ""}</li>
           </ol>
           <button className="btn green" onClick={runDemo}>▶ Run full demo now</button>
           {proofText && <><h3>Proof created in demo (share this, not the document)</h3><div className="mono">{proofText}</div><button className="btn ghost" onClick={() => copyText(proofText)}>Copy proof</button></>}
-          {verifyResult?.payload && <div className={verifyResult.status.startsWith("VALID") ? "ok" : "bad"} style={{ marginTop: 14 }}><div className="big">{verifyResult.status}</div><p>{verifyResult.payload.claimLabel}: <b>{verifyResult.payload.result ? "YES" : "NO"}</b> · Expires {new Date(verifyResult.payload.expiry).toLocaleString()}</p><p>Not revealed: exact date of birth, name, income, city, health note.</p></div>}
+          {verifyResult?.payload && <div className={verifyResult.status.startsWith("VALID") ? "ok" : "bad"} style={{ marginTop: 14 }}><div className="big">{verifyResult.status}</div><p>{verifyResult.payload.claimLabel}: <b>{verifyResult.payload.result ? "YES" : "NO"}</b> · Expires {new Date(verifyResult.payload.expiry).toLocaleString()}</p><p>Not revealed: exact date of birth, name, income, city, health note.</p><p>Holder: <b>{verifyResult.payload.holderHint || "-"}</b> · Challenge: <b>{verifyResult.payload.challenge || "-"}</b> · One-time: <b>YES</b>{lastProof && <> · Expires in <b>{countdown}</b></>}</p></div>}
+          {secondCheck && <div className="warn" style={{ marginTop: 14 }}><div className="big">Sharing test: {secondCheck.status}</div><p>Same Yes proof shown again — by you or shared to a friend — does not work a second time.</p></div>}
           {cipherPreview && <><h3>What a server / company would see (ciphertext only)</h3><div className="mono">{cipherPreview.slice(0, 420)}…</div></>}
           <h3>Real-world scenarios — one tap each</h3>
           <div className="grid">
@@ -374,10 +407,14 @@ export default function Page() {
         <section className="card">
           <h2>🧾 Create Proof</h2>
           <p className="note">Pick one fact. Proof contains only claim result (Yes/No), expiry, random nonce, and SHA-256 hash commitment. Raw value stays in your vault.</p>
+          <div className="warn"><b>Anti-sharing flow:</b> 1) Verifier opens Verify tab and shows their 4-digit code. 2) You enter that code here. 3) You create proof. 4) Verifier scans — VALID once. An old Yes shared to a friend has the wrong code and is already used, so it fails.</div>
+          <label>Verifier challenge code (4 digits, ask the verifier)</label>
+          <input inputMode="numeric" maxLength={4} value={challengeInput} onChange={(e) => setChallengeInput(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="e.g. 4821" style={{ fontSize: 28, letterSpacing: 6, textAlign: "center", fontWeight: 900 }} />
           <label>Claim</label>
-          <select value={claimId} onChange={(e) => setClaimId(e.target.value)}>{CLAIMS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
-          <label>Expiry</label>
-          <select value={expiryMin} onChange={(e) => setExpiryMin(Number(e.target.value))}><option value={10}>10 minutes</option><option value={60}>1 hour</option><option value={1440}>24 hours</option><option value={10080}>7 days</option></select>
+          <select value={claimId} onChange={(e) => { setClaimId(e.target.value); if (e.target.value === "age18" || e.target.value === "student") setExpiryMin(2); }}>{CLAIMS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
+          <label>Expiry (age / student default: 2 minutes)</label>
+          <select value={expiryMin} onChange={(e) => setExpiryMin(Number(e.target.value))}><option value={2}>2 minutes — recommended</option><option value={10}>10 minutes</option><option value={60}>1 hour</option><option value={1440}>24 hours</option><option value={10080}>7 days</option></select>
+          {lastProof && <p className="note">⏳ Current proof expires in <b>{countdown}</b> · Holder: <b>{lastProof.holderHint}</b> · Challenge: <b>{lastProof.challenge}</b> · One-time: <b>YES</b></p>}
           <p className="note">Will NOT reveal: <b>{claim.hidden}</b>. {profile ? "Your result: " + (claim.check(profile) ? "YES ✅" : "NO ❌") : "Unlock vault to create."}</p>
           <button className="btn green" onClick={createProof}>Create proof</button>
           {proofText && <><h3>Share this proof code / link text</h3><div className="mono">{proofText}</div><button className="btn ghost" onClick={() => copyText(proofText)}>Copy proof</button><button className="btn ghost" onClick={() => copyText(shareLink)}>Copy share link</button><button className="btn ghost" onClick={() => downloadFile("sealed-proof-card.txt", proofCardText())}>⬇ Proof card</button><button className="btn ghost" onClick={() => setTab("verify")}>Go to Verify →</button>{qrUrl && <div className="qrbox"><h3>📷 QR Proof</h3>{/* eslint-disable-next-line @next/next/no-img-element */}<img src={qrUrl} alt="QR code for Sealed proof" width={220} height={220} /></div>}</>}
@@ -387,7 +424,8 @@ export default function Page() {
       {tab === "verify" && (
         <section className="card">
           <h2>✅ Verify Proof</h2>
-          <p className="note">Verifier pastes proof. They see only claim, Yes/No, expiry and hash. Try tamper test: change one character in the proof, verify again → INVALID.</p>
+          <div className="qrbox"><p className="note" style={{ margin: 0 }}>Verifier: show this code to the person. They must enter it when creating their proof.</p><div style={{ fontSize: 56, fontWeight: 900, letterSpacing: 10 }}>{verifierChallenge || "----"}</div><button className="btn ghost" onClick={() => { rotateChallenge(); setMsg("New verifier challenge code generated. Old proofs will now fail with WRONG CHALLENGE."); }}>↻ New code</button><p className="small">Code changes automatically after every VALID proof, so an old Yes cannot be reused for the next person.</p></div>
+          <p className="note">Verifier pastes / scans proof. They see only claim, Yes/No, holder hint, expiry and hash. One-time: second scan → ALREADY USED. Wrong challenge → INVALID. Tamper test: change one character → INVALID.</p>
           <label>Proof code</label>
           <textarea value={verifyInput} onChange={(e) => setVerifyInput(e.target.value)} placeholder="SEALED1...." />
           <button className="btn green" onClick={verify}>Verify proof</button>
@@ -395,7 +433,7 @@ export default function Page() {
             <div className={verifyResult.status.startsWith("VALID") ? "ok" : verifyResult.status === "EXPIRED" || verifyResult.status === "REVOKED" ? "warn" : "bad"} style={{ marginTop: 16 }}>
               <div className="big">{verifyResult.status}</div>
               <p><b>{verifyResult.payload.claimLabel}: {verifyResult.payload.result ? "YES" : "NO"}</b></p>
-              <p>Expires: {new Date(verifyResult.payload.expiry).toLocaleString()}<br />Proof ID: {verifyResult.payload.id}<br />Hash commitment: <span className="mono" style={{ display: "block" }}>{verifyResult.payload.commitment}</span></p>
+              <p>Expires: {new Date(verifyResult.payload.expiry).toLocaleString()} {lastProof?.id === verifyResult.payload.id && <>(in <b>{countdown}</b>)</>}<br />Holder hint: <b>{verifyResult.payload.holderHint || "-"}</b> — ask the person to unlock their vault live on their own phone to show it is theirs.<br />Verifier challenge in proof: <b>{verifyResult.payload.challenge || "none — old proof"}</b> · One-time: <b>{verifyResult.payload.oneTime ? "YES" : "NO"}</b><br />Proof ID: {verifyResult.payload.id}<br />Hash commitment: <span className="mono" style={{ display: "block" }}>{verifyResult.payload.commitment}</span></p>
               <p><b>Raw data NOT revealed:</b> exact date of birth, exact income, full address/city, college details, health note, password, vault contents.</p>
             </div>
           ) : <div className="bad" style={{ marginTop: 16 }}><div className="big">{verifyResult.status}</div></div>)}
@@ -491,9 +529,9 @@ export default function Page() {
         <section className="card">
           <h2>🎯 Threat Model — honest scope</h2>
           <div className="grid">
-            <div><h3>We protect from</h3><ul><li>Companies over-collecting KYC documents</li><li>Data leaks of stored document copies</li><li>Over-sharing: age check revealing full DOB + address</li><li>Proofs living forever — expiry + revoke</li></ul></div>
+            <div><h3>We protect from</h3><ul><li>Companies over-collecting KYC documents</li><li>Data leaks of stored document copies</li><li>Over-sharing: age check revealing full DOB + address</li><li>Proofs living forever — expiry + revoke</li><li><b>Sharing a Yes to a friend</b> — one-time use (second scan: ALREADY USED) + verifier 4-digit challenge (old Yes: WRONG CHALLENGE) + 2-minute expiry for age/student</li></ul></div>
             <div><h3>How it works</h3><ul><li>PBKDF2 password → AES-GCM vault on device</li><li>SHA-256 hash commitment + nonce per proof</li><li>Verifier sees Yes/No, expiry, hash only</li><li>Tampering breaks proof hash → INVALID</li></ul></div>
-            <div><h3>What we do NOT claim</h3><ul><li>Not a full ZK-SNARK yet</li><li>Issuer trust / government ID verification is roadmap</li><li>Revocation registry is local in prototype</li><li>Roadmap: ZK proofs, DID credentials, on-chain revocation</li></ul></div>
+            <div><h3>What we do NOT claim</h3><ul><li>Not a full ZK-SNARK yet</li><li>Issuer trust / government ID verification is roadmap</li><li>Revocation registry is local in prototype</li><li>Full identity binding is roadmap: DID + biometric / issuer-signed credentials. Today: masked holder hint (first letter + device hash) + ask holder to unlock vault live</li><li>Roadmap: ZK proofs, DID credentials, on-chain revocation</li></ul></div>
           </div>
           <p className="note"><b>Why now:</b> AI + digital KYC means more copies of identity data everywhere. Sealed flips it: data stays with the person, only proofs travel.</p>
         </section>

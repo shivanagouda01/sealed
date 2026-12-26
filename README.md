@@ -70,3 +70,21 @@ Deploy: import this GitHub repo in Vercel → Framework Next.js → Deploy. No e
 - **Crypto details panel**: PBKDF2 120k, AES-GCM 256, SHA-256 commitment, live nonce/commitment/hash/expiry from current proof.
 - **Business & Roadmap**: users free, verifiers pay per check, verifier SDK; roadmap ZK range proofs → DID/VC → on-chain revocation → pilot.
 - Hero 3-step visual, light theme kept, honest labeling kept: hash-commitment prototype, not full ZK-SNARK.
+
+## Anti-sharing fix — a Yes cannot be shared to a friend
+
+Problem: an eligible person could share their Yes QR/link to a non-eligible friend.
+Fix, three locks together:
+
+1. **One-time use** — every proof has a unique ID. Verifier marks it used; second
+   verification (by anyone) shows **ALREADY USED**.
+2. **Verifier challenge** — verifier screen shows a random 4-digit code. Proof creator
+   must enter that code; proof includes it. Verifier only accepts a proof matching its
+   current challenge, and the code rotates after every VALID proof. An old shared Yes
+   fails with **INVALID — WRONG CHALLENGE**.
+3. **Short expiry** — age/student proofs default to **2 minutes** with live countdown.
+
+Plus a masked holder hint (first letter + short device hash); verifier can ask the
+person to unlock their vault live on their own phone. Full identity binding
+(DID/biometric/issuer-signed credentials) is roadmap — honest labeling kept.
+Demo Mode auto-fills the challenge and shows the sharing test: verify again → ALREADY USED.
