@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 
 type Profile = { name: string; dob: string; state: string; city: string; income: number; student: boolean; medicineTaken: boolean; healthNote: string };
@@ -133,6 +133,13 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
   const [trustMode, setTrustMode] = useState<"issuer" | "self">("issuer");
   const [issuerPick, setIssuerPick] = useState<IssuerId>("govt");
   const [issuerClaim, setIssuerClaim] = useState("age18");
+  const [proofPin, setProofPin] = useState("");
+  const [proofPinError, setProofPinError] = useState("");
+  const [lockoutUntil, setLockoutUntil] = useState(0);
+  const [wrongAttempts, setWrongAttempts] = useState(0);
+  const [lastActivity, setLastActivity] = useState(Date.now());
+  const lastActivityRef = useRef(Date.now());
+  const profileRef = useRef<Profile | null>(null);
 
   const t = lang === "th"
     ? { badge: "แทร็ก Privacy & Data Sovereignty", title: "พิสูจน์ โดยไม่เปิดเผย", sub: "เก็บข้อมูลส่วนตัวแบบเข้ารหัสในเครื่องของคุณ แชร์เฉพาะข้อพิสูจน์เดียว เช่น อายุ 18+ โดยไม่เปิดเผยวันเกิดจริง", demo: "โหมดสาธิตสำหรับกรรมการ", vault: "ตู้นิรภัยของฉัน", create: "สร้างข้อพิสูจน์", verify: "ตรวจสอบข้อพิสูจน์" }
@@ -150,6 +157,8 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
       setAudit(JSON.parse(localStorage.getItem("sealed_audit") || "[]"));
       setVerifications(JSON.parse(localStorage.getItem("sealed_verifications") || "[]"));
       setCredentials(JSON.parse(localStorage.getItem("sealed_credentials") || "[]"));
+      setLockoutUntil(Number(localStorage.getItem("sealed_lockout_until") || 0));
+      setWrongAttempts(Number(localStorage.getItem("sealed_wrong_attempts") || 0));
       const tabHash = window.location.hash.replace("#", "");
       if (["vault", "create", "consent", "anon", "verify", "issuer", "demo", "why", "threat", "business"].includes(tabHash)) setTab(tabHash);
       const m = window.location.hash.match(/proof=([^&]+)/);
@@ -173,6 +182,53 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
     setAudit(next); localStorage.setItem("sealed_audit", JSON.stringify(next)); return next;
   }
   function saveIssued(next: Issued[]) { setIssued(next); localStorage.setItem("sealed_issued", JSON.stringify(next)); }
+  const lockoutRemainingSec = Math.max(0, Math.ceil((lockoutUntil - nowTick) / 1000));
+  const autoLockRemainingSec = profile ? Math.max(0, Math.ceil((lastActivity + 120000 - nowTick) / 1000)) : 0;
+  const autoLockCountdown = Math.floor(autoLockRemainingSec / 60) + ":" + String(autoLockRemainingSec % 60).padStart(2, "0");
+  function touchActivity() {
+    const t = Date.now();
+    if (t - lastActivityRef.current > 4000) { lastActivityRef.current = t; setLastActivity(t); }
+  }
+  function resetWrongAttempts() {
+    setWrongAttempts(0); setLockoutUntil(0);
+    try { localStorage.removeItem("sealed_wrong_attempts"); localStorage.removeItem("sealed_lockout_until"); } catch {}
+  }
+  // 3 wrong vault passwords/PINs (unlock or proof PIN) -> 60-second lockout.
+  // Persisted in localStorage so reloading the page does not reset it.
+  function registerWrongAttempt(): number {
+    let n = 0;
+    try { n = Number(localStorage.getItem("sealed_wrong_attempts") || 0) + 1; } catch { n = wrongAttempts + 1; }
+    if (n >= 3) {
+      const until = Date.now() + 60000;
+      setLockoutUntil(until); setWrongAttempts(0);
+      try { localStorage.setItem("sealed_lockout_until", String(until)); localStorage.setItem("sealed_wrong_attempts", "0"); } catch {}
+      addAudit("Vault lockout", "3 wrong password/PIN attempts — locked for 60 seconds");
+      return 60;
+    }
+    setWrongAttempts(n);
+    try { localStorage.setItem("sealed_wrong_attempts", String(n)); } catch {}
+    return 0;
+  }
+  function lockoutMessage() {
+    return "🔒 Too many wrong passwords. Vault is locked for " + lockoutRemainingSec + " more second" + (lockoutRemainingSec === 1 ? "" : "s") + " — wait, then try again. This stops someone with your phone guessing your PIN.";
+  }
+  // Auto-lock: vault locks itself after 2 minutes with no activity.
+  useEffect(() => { profileRef.current = profile; }, [profile]);
+  useEffect(() => {
+    if (!profile) return;
+    lastActivityRef.current = Date.now(); setLastActivity(Date.now());
+    const onActivity = () => touchActivity();
+    window.addEventListener("pointerdown", onActivity);
+    window.addEventListener("keydown", onActivity);
+    window.addEventListener("touchstart", onActivity);
+    const check = setInterval(() => {
+      if (profileRef.current && Date.now() - lastActivityRef.current >= 120000) {
+        lockVault("⏰ Vault auto-locked after 2 minutes of no activity. If someone takes your phone, they cannot use your vault — unlock with your password to continue.");
+      }
+    }, 1000);
+    return () => { window.removeEventListener("pointerdown", onActivity); window.removeEventListener("keydown", onActivity); window.removeEventListener("touchstart", onActivity); clearInterval(check); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!profile]);
   function saveCredentials(next: Credential[]) { setCredentials(next); localStorage.setItem("sealed_credentials", JSON.stringify(next)); }
   function credentialFor(cid: string, list?: Credential[]) { return (list || credentials).find((c) => c.claimId === cid && c.credExpiry > Date.now()); }
   async function obtainCredential(p: Profile, cid: string, issuer?: IssuerId) {
@@ -216,7 +272,7 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
   }
   function proofCardText() {
     if (!lastProof) return proofText;
-    return ["SEALED — PROOF CARD", "Prove Without Revealing", "", "Claim: " + lastProof.claimLabel, "Result: " + (lastProof.result ? "YES" : "NO"), "Expires: " + new Date(lastProof.expiry).toLocaleString(), "Proof ID: " + lastProof.id, "Trust: " + (lastProof.trust === "issuer" && lastProof.credential ? "Issuer-verified ✓ signed by " + lastProof.credential.issuerLabel + " (ECDSA P-256, key " + lastProof.credential.keyFingerprint + ")" : "Self-claimed (not verified) — typed by the person, verifier can reject"), "One-time use: YES — second verification shows ALREADY USED", "Verifier challenge: " + (lastProof.challenge || "-"), "Holder hint: " + (lastProof.holderHint || "-"), "SHA-256 commitment: " + lastProof.commitment, "Nonce: " + lastProof.nonce, "", "Share link: " + shareLink, "", "Proof code:", proofText, "", "Raw data NOT in this proof: name, exact DOB, exact income, address, health note.", "Honest prototype: hash-commitment selective disclosure, not a full ZK-SNARK yet."].join("\n");
+    return ["SEALED — PROOF CARD", "Prove Without Revealing", "", "Claim: " + lastProof.claimLabel, "Result: " + (lastProof.result ? "YES" : "NO"), "Expires: " + new Date(lastProof.expiry).toLocaleString(), "Proof ID: " + lastProof.id, "Trust: " + (lastProof.trust === "issuer" && lastProof.credential ? "Issuer-verified ✓ signed by " + lastProof.credential.issuerLabel + " (ECDSA P-256, key " + lastProof.credential.keyFingerprint + ")" : "Self-claimed (not verified) — typed by the person, verifier can reject"), "One-time use: YES — second verification shows ALREADY USED", "Verifier challenge: " + (lastProof.challenge || "-"), "Holder hint: " + (lastProof.holderHint || "-") + " — verifier: ask person to unlock vault live on their own phone; if they cannot, do not accept (borrowed/stolen phone check)", "Holder protection: PIN required for every proof, vault auto-locks after proof, 3 wrong PINs = 60s lockout", "SHA-256 commitment: " + lastProof.commitment, "Nonce: " + lastProof.nonce, "", "Share link: " + shareLink, "", "Proof code:", proofText, "", "Raw data NOT in this proof: name, exact DOB, exact income, address, health note.", "Honest prototype: hash-commitment selective disclosure, not a full ZK-SNARK yet."].join("\n");
   }
 
   async function createVaultWith(p: Profile, pw: string) {
@@ -226,6 +282,7 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
     const stored = { salt: bytesToB64(salt), iv: enc.iv, ct: enc.ct, created: Date.now() };
     localStorage.setItem("sealed_vault", JSON.stringify(stored));
     setVaultExists(true); setCipherPreview(enc.ct); setVaultSalt(stored.salt); setVaultKey(key); setProfile(p); setForm(p);
+    lastActivityRef.current = Date.now(); setLastActivity(Date.now());
     return key;
   }
   async function createVault() {
@@ -236,6 +293,7 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
     setMsg("✅ Vault created and unlocked. Only ciphertext is stored — see preview below.");
   }
   async function unlock() {
+    if (lockoutRemainingSec > 0) { setMsg(lockoutMessage()); return; }
     try {
       const stored = JSON.parse(localStorage.getItem("sealed_vault") || "null");
       if (!stored) { setMsg("No vault found. Create one first."); return; }
@@ -243,11 +301,41 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
       const plain = await decryptText(key, stored.iv, stored.ct);
       const p = JSON.parse(plain) as Profile;
       setVaultKey(key); setVaultSalt(stored.salt); setProfile(p); setForm(p); setCipherPreview(stored.ct); setReplacingVault(false);
+      resetWrongAttempts();
+      lastActivityRef.current = Date.now(); setLastActivity(Date.now());
       addAudit("Vault unlocked", "Correct password on this device");
-      setMsg("✅ Vault unlocked.");
-    } catch { setMsg("❌ Wrong password. AES-GCM decryption failed — data stays sealed."); addAudit("Unlock failed", "Wrong password attempt"); }
+      setMsg("✅ Vault unlocked. It auto-locks after 2 minutes of no activity, and after every proof.");
+    } catch {
+      const lockedFor = registerWrongAttempt();
+      setMsg(lockedFor ? "❌ Wrong password 3 times. 🔒 Vault locked for 60 seconds — guessing is blocked." : "❌ Wrong password. AES-GCM decryption failed — data stays sealed. " + (2 - wrongAttempts) + " more wrong attempt(s) before a 60-second lockout.");
+      addAudit("Unlock failed", "Wrong password attempt");
+    }
   }
-  function lock() { setProfile(null); setVaultKey(null); setForm(emptyProfile); setPassword(""); setAnonText(""); setAnonDecrypted(""); setReplacingVault(false); setMsg("🔒 Vault locked. Raw data removed from screen."); addAudit("Vault locked", ""); }
+  function lockVault(reason?: string, keepProofPin = false) {
+    setProfile(null); profileRef.current = null; setVaultKey(null); setVaultSalt(""); setForm(emptyProfile); setPassword("");
+    if (!keepProofPin) setProofPin("");
+    setAnonText(""); setAnonDecrypted(""); setReplacingVault(false);
+    setMsg(reason || "🔒 Vault locked. Raw data removed from screen. Someone with your phone still needs your password to prove anything.");
+    try {
+      const prev: Audit[] = JSON.parse(localStorage.getItem("sealed_audit") || "[]");
+      const next = [{ time: Date.now(), action: "Vault locked", detail: reason ? reason.slice(0, 90) : "Manual lock" }, ...prev].slice(0, 100);
+      setAudit(next); localStorage.setItem("sealed_audit", JSON.stringify(next));
+    } catch {}
+  }
+  function lock() { lockVault(); }
+  // Real PIN check: re-derive the key from the entered PIN and try to decrypt the
+  // stored vault. No password is stored anywhere to compare against — if AES-GCM
+  // decryption works, the PIN is correct. Wrong PIN = no proof.
+  async function verifyProofPin(pin: string): Promise<boolean> {
+    try {
+      const stored = JSON.parse(localStorage.getItem("sealed_vault") || "null");
+      if (!stored || !profile) return false;
+      const key = await deriveKey(pin, b64ToBytes(stored.salt));
+      const plain = await decryptText(key, stored.iv, stored.ct);
+      const p = JSON.parse(plain) as Profile;
+      return p.name === profile.name && p.dob === profile.dob;
+    } catch { return false; }
+  }
   async function saveProfile() {
     if (!vaultKey || !vaultSalt) return;
     const enc = await encryptText(vaultKey, JSON.stringify(form));
@@ -279,6 +367,23 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
       return;
     }
     setCodeError("");
+    if (lockoutRemainingSec > 0) { setProofPinError(lockoutMessage()); setMsg(lockoutMessage()); return; }
+    if (!proofPin) {
+      const err = "🔑 Enter your vault PIN / password in STEP 3 below first. Unlocking once is not enough — every proof needs your PIN, so a friend who takes your unlocked phone still cannot prove as you.";
+      setProofPinError(err); setMsg(err);
+      document.getElementById("proof-pin-input")?.focus();
+      document.getElementById("proof-pin-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    const pinOk = await verifyProofPin(proofPin);
+    if (!pinOk) {
+      const lockedFor = registerWrongAttempt();
+      const err = lockedFor ? "❌ Wrong PIN 3 times. 🔒 Locked for 60 seconds — no proof created." : "❌ Wrong vault PIN — no proof created. Only the real owner who knows the PIN can create a proof on this phone. " + (2 - wrongAttempts) + " more wrong attempt(s) before a 60-second lockout.";
+      setProofPinError(err); setMsg(err); addAudit("Proof PIN failed", "Wrong PIN entered in Create Proof — no proof created");
+      if (lockedFor) lockVault("🔒 Vault locked: 3 wrong PIN attempts. Wait 60 seconds, then unlock with your password.");
+      return;
+    }
+    setProofPinError(""); resetWrongAttempts();
     const usedChallenge = challengeInput.trim();
     let cred: Credential | null = null;
     if (trustMode === "issuer") {
@@ -293,7 +398,9 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
     const { text } = await issueProofFor(profile, claimId, expiryMin, undefined, usedChallenge, cred);
     setProofText(text); setVerifyInput(text); setVerifyResult(null); setChallengeInput("");
     addAudit("Proof created", CLAIMS.find((c) => c.id === claimId)?.label || claimId);
-    setMsg("✅ One-time " + (cred ? "Issuer-verified ✓ proof (signed by " + cred.issuerLabel + ")" : "Self-claimed (not verified) proof") + " created for verifier challenge " + usedChallenge + ". It works once, for this verifier, before expiry — sharing it to a friend will fail. Challenge box cleared — enter a fresh code for the next proof.");
+    // Auto-lock immediately after a proof: the QR stays on screen to show the
+    // verifier, but the vault seals itself so the next proof needs unlock + PIN again.
+    lockVault("✅ One-time " + (cred ? "Issuer-verified ✓ proof (signed by " + cred.issuerLabel + ")" : "Self-claimed (not verified) proof") + " created for verifier challenge " + usedChallenge + ". 🔒 Vault auto-locked now — show the QR below to the verifier. Next proof needs unlock + PIN again, so someone taking your phone cannot keep proving as you.");
   }
 
   async function verifyProofText(text: string, baseIssued?: Issued[]) {
@@ -355,7 +462,7 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
   async function runDemo() {
     setDemoStep(1); setMsg("Demo Step 1/4: Creating encrypted vault for sample person…");
     await createVaultWith(sampleProfile, "demo1234");
-    setPassword("demo1234");
+    setPassword("demo1234"); setProofPin("demo1234"); setProofPinError("");
     let a = addAudit("Demo vault created", "Sample person, clearly labeled demo data");
     setDemoStep(2); setMsg("Demo Step 2/4: Government ID issuer checked DOB once and signs credential (real ECDSA signature), then Age 18+ proof — date of birth stays sealed…");
     const demoCred = await obtainCredential(sampleProfile, "age18", "govt");
@@ -370,14 +477,16 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
     setSecondCheck(again); recordVerification(again);
     setDemoStep(4);
     addAudit("Demo proof verified", r.status, a);
-    setMsg("✅ Demo complete: Issuer-verified ✓ (signed by Government ID issuer, signature VALID). Verifier saw Age 18+ = YES, DOB never shared. Self-typing age 18 would only be self-claimed. Sharing test: same proof verified again → " + again.status + ". A friend cannot reuse your Yes.");
     setChallengeInput("");
     setTab("demo");
+    // Demo PIN stays visible in the demo PIN field below (demo1234, sample data only),
+    // but the vault auto-locks exactly like a real proof.
+    lockVault("✅ Demo complete: Issuer-verified ✓ (signed by Government ID issuer, signature VALID). Verifier saw Age 18+ = YES, DOB never shared. Sharing test: same proof again → " + again.status + ". 🔒 Vault auto-locked after the proof — and in real use every proof needs your PIN, so a friend who takes your phone cannot prove as you.", true);
   }
 
   async function runScenario(sc: typeof SCENARIOS[number]) {
     setScenarioTitle(sc.title); setClaimId(sc.id); setTab("demo");
-    await createVaultWith(sampleProfile, "demo1234"); setPassword("demo1234");
+    await createVaultWith(sampleProfile, "demo1234"); setPassword("demo1234"); setProofPin("demo1234"); setProofPinError("");
     const scIss = issuerForClaim(sc.id);
     const scCred = scIss ? await obtainCredential(sampleProfile, sc.id, scIss) : null;
     const scChallenge = rotateChallenge(); setChallengeInput(scChallenge);
@@ -390,10 +499,12 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
     setSecondCheck(again2); recordVerification(again2); setDemoStep(4);
     addAudit("Scenario demo", sc.title + " → " + r.status);
     setChallengeInput("");
-    setMsg("✅ " + sc.title + ": " + (scCred ? "Issuer-verified ✓ signed by " + scCred.issuerLabel + ", signature VALID. " : "Self-claimed (not verified) — family/medicine demo. ") + "Verifier saw only YES/NO. Hidden: " + sc.hides + ". One-time + challenge-bound: sharing this Yes to a friend → " + again2.status + ".");
+    lockVault("✅ " + sc.title + ": " + (scCred ? "Issuer-verified ✓ signed by " + scCred.issuerLabel + ", signature VALID. " : "Self-claimed (not verified) — family/medicine demo. ") + "Verifier saw only YES/NO. Hidden: " + sc.hides + ". Sharing this Yes to a friend → " + again2.status + ". 🔒 Vault auto-locked after the proof (demo PIN demo1234 shown in the PIN field below).", true);
   }
   const fieldsNotShared = issued.length * 7;
   const validCount = verifications.filter((v) => v.status.startsWith("VALID")).length;
+  const fraudAlerts = verifications.filter((v) => !v.status.startsWith("VALID"));
+  const fraudByType = (needle: string) => fraudAlerts.filter((v) => v.status.includes(needle)).length;
   const claim = CLAIMS.find((c) => c.id === claimId)!;
   const trustBadge = (r: any) => !r?.payload ? null : r.payload.trust === "issuer" && r.payload.credential ? (
     <p><span className="pill" style={{ background: r.sigValid ? "#d1fae5" : "#fee2e2", color: r.sigValid ? "#065f46" : "#7a271a" }}>{r.sigValid ? "🏛️ Issuer-verified ✓ signed by " + r.payload.credential.issuerLabel + " — signature VALID" : "🏛️ Issuer signature INVALID — do not accept"}</span><br /><span className="small">ECDSA P-256 signature checked with issuer public key (fingerprint {r.payload.credential.keyFingerprint}). {r.payload.credential.issuerLabel} checked the document once; raw document was not shown again. Demo issuer — real life verifier trusts a known issuer key registry / DigiLocker.</span></p>
@@ -474,10 +585,11 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
           <div className="stat"><b>Yes / No</b><span>only what verifier sees</span></div>
           <div className="stat"><b>Issuer-verified ✓</b><span>Bank / College / Govt signs once — not self-typed</span></div>
           <div className="stat"><b>One-time</b><span>proof cannot be shared to a friend</span></div>
+          <div className="stat"><b>PIN per proof 🔑</b><span>stolen / borrowed phone alone cannot prove — vault auto-locks</span></div>
         </div>
         <div className="steps3">
           <div className="step"><span>1</span><b>🏛️ Issuer checks document once &amp; signs</b><p>Bank / College / Government checks Aadhaar, salary slip or student ID once and signs a credential. Typing age 18 yourself is only self-claimed — verifier can reject it.</p></div>
-          <div className="step"><span>2</span><b>🔢 Enter verifier challenge code</b><p>Verifier shows 4 digits. Your proof is made only for them, only now.</p></div>
+          <div className="step"><span>2</span><b>🔢 Enter verifier code + your PIN</b><p>Verifier shows 4 digits, and you enter your vault PIN for every proof. Someone who takes your phone does not know your PIN — they cannot prove as you. Vault auto-locks after the proof.</p></div>
           <div className="step"><span>3</span><b>✅ Verifier scans once</b><p>VALID once. Second scan: ALREADY USED. Sharing fails.</p></div>
         </div>
         <p className="small">Honest prototype: hash-commitment selective disclosure + real ECDSA P-256 issuer signatures with Web Crypto. Demo issuers simulate the document check; real life uses DigiLocker / trusted issuer key registry. Not a full ZK-SNARK yet. No fake claims.</p>
@@ -524,8 +636,13 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
             <p className="note" style={{ margin: "8px 0 0" }}><b>In real life:</b> shop / bank verifier shows this 4-digit code on their screen. You enter it in the <b>Create Proof</b> tab, in the big box at the top. Demo fills it for you so you can see where it goes.</p>
             <button className="btn ghost" onClick={() => setTab("create")}>Go to Create Proof tab → enter verifier code there</button>
           </div>
+          <div className="pinbox" style={{ marginTop: 16 }}>
+            <label htmlFor="demo-pin-input">🔑 Vault PIN — required for every proof (demo auto-fills it)</label>
+            <input id="demo-pin-input" type="password" value={proofPin} onChange={(e) => { setProofPin(e.target.value); setProofPinError(""); }} placeholder="Demo PIN: demo1234" autoComplete="current-password" />
+            <p className="note" style={{ margin: "8px 0 0" }}><b>Phone taken by a friend?</b> Unlocking once is not enough — <b>every proof asks for this PIN again</b>, wrong PIN = no proof, 3 wrong tries = 60-second lockout, and the vault <b>auto-locks after each proof</b> and after 2 minutes idle. Demo fills <b>demo1234</b> here so judges see the field; in real life only you know your PIN. Roadmap: fingerprint / Face ID (WebAuthn) instead of typing.</p>
+          </div>
           {proofText && <><h3>Proof created in demo (share this, not the document)</h3><div className="mono">{proofText}</div><button className="btn ghost" onClick={() => copyText(proofText)}>Copy proof</button></>}
-          {verifyResult?.payload && <div className={verifyResult.status.startsWith("VALID") ? "ok" : "bad"} style={{ marginTop: 14 }}><div className="big">{verifyResult.status}</div><p>{verifyResult.payload.claimLabel}: <b>{verifyResult.payload.result ? "YES" : "NO"}</b> · Expires {new Date(verifyResult.payload.expiry).toLocaleString()}</p>{trustBadge(verifyResult)}<p>Not revealed: exact date of birth, name, income, city, health note.</p><p>Holder: <b>{verifyResult.payload.holderHint || "-"}</b> · Challenge: <b>{verifyResult.payload.challenge || "-"}</b> · One-time: <b>YES</b>{lastProof && <> · Expires in <b>{countdown}</b></>}</p></div>}
+          {verifyResult?.payload && <div className={verifyResult.status.startsWith("VALID") ? "ok" : "bad"} style={{ marginTop: 14 }}><div className="big">{verifyResult.status}</div><p>{verifyResult.payload.claimLabel}: <b>{verifyResult.payload.result ? "YES" : "NO"}</b> · Expires {new Date(verifyResult.payload.expiry).toLocaleString()}</p>{trustBadge(verifyResult)}<p>Not revealed: exact date of birth, name, income, city, health note.</p><div className="holdercheck"><b>👤 Holder check — is this really their phone?</b><br />Holder: <b>{verifyResult.payload.holderHint || "-"}</b><br />Ask the person to <b>unlock their vault live on their own phone</b> in front of you. If they cannot unlock it, do not accept the proof — it may be a borrowed / stolen phone.</div><p>Challenge: <b>{verifyResult.payload.challenge || "-"}</b> · One-time: <b>YES</b>{lastProof && <> · Expires in <b>{countdown}</b></>}</p></div>}
           {secondCheck && <div className="warn" style={{ marginTop: 14 }}><div className="big">Sharing test: {secondCheck.status}</div><p>Same Yes proof shown again — by you or shared to a friend — does not work a second time.</p></div>}
           {cipherPreview && <><h3>What a server / company would see (ciphertext only)</h3><div className="mono">{cipherPreview.slice(0, 420)}…</div></>}
           <h3>Real-world scenarios — one tap each (including 🏦 Bank)</h3>
@@ -576,6 +693,8 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
           <span className="pill portal-pill-user">👤 User Portal</span>
           <h2>🔐 My Vault</h2>
           <p className="note">Password → PBKDF2 key derivation → AES-GCM encryption. Only ciphertext is stored in localStorage on this device. No backend, no server copy.</p>
+          <div className="warn" style={{ marginBottom: 14 }}><b>📱 If someone takes your phone:</b> vault is locked, every proof needs your PIN again, 3 wrong tries lock it for 60 seconds, and it auto-locks after each proof and after 2 minutes idle. Phone in hand ≠ proof as you.</div>
+          {lockoutRemainingSec > 0 && <div className="bad" style={{ marginBottom: 14 }}><div className="big">🔒 Locked — wait {lockoutRemainingSec}s</div><p>3 wrong password/PIN attempts. Unlock is blocked until the countdown ends, even if the page is reloaded.</p></div>}
           {vaultExists && !profile && !replacingVault ? (
             <div className="warn"><b>🔒 Vault is locked.</b><p className="note" style={{ margin: "8px 0 0" }}>Your name, date of birth, income and other details are hidden — only ciphertext is stored. Enter your vault password below to unlock.</p></div>
           ) : (
@@ -595,19 +714,19 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
           <div>
             {vaultExists && !profile && !replacingVault ? (
               <>
-                <button className="btn green" onClick={unlock}>Unlock vault</button>
+                <button className="btn green" onClick={unlock} disabled={lockoutRemainingSec > 0}>{lockoutRemainingSec > 0 ? "🔒 Locked — wait " + lockoutRemainingSec + "s" : "Unlock vault"}</button>
                 <button className="btn ghost" onClick={() => { setForm(emptyProfile); setPassword(""); setReplacingVault(true); }}>Create a new vault instead</button>
               </>
             ) : (
               <>
                 <button className="btn" onClick={createVault}>Create encrypted vault</button>
-                <button className="btn ghost" onClick={unlock} disabled={!vaultExists}>Unlock vault</button>
+                <button className="btn ghost" onClick={unlock} disabled={!vaultExists || lockoutRemainingSec > 0}>{lockoutRemainingSec > 0 ? "🔒 Locked — wait " + lockoutRemainingSec + "s" : "Unlock vault"}</button>
                 {profile && <button className="btn ghost" onClick={saveProfile}>Save changes (re-encrypt)</button>}
                 {profile && <button className="btn red" onClick={lock}>Lock vault</button>}
               </>
             )}
           </div>
-          <p className="note">Status: <b>{profile ? "🔓 Unlocked as " + profile.name + " · Age " + age(profile.dob) : vaultExists ? "🔒 Vault exists, locked" : "No vault yet"}</b></p>
+          <p className="note">Status: <b>{profile ? "🔓 Unlocked as " + profile.name + " · Age " + age(profile.dob) + " · ⏰ Auto-locks in " + autoLockCountdown + " if idle" : vaultExists ? "🔒 Vault exists, locked" : "No vault yet"}</b></p>
           {cipherPreview && <><h3>Stored ciphertext preview — company/server sees only this</h3><div className="mono">{cipherPreview.slice(0, 520)}…</div></>}
         </section>
       )}
@@ -667,8 +786,15 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
           <label>Expiry (age / student / bank default: 2 minutes)</label>
           <select value={expiryMin} onChange={(e) => setExpiryMin(Number(e.target.value))}><option value={2}>2 minutes — recommended</option><option value={10}>10 minutes</option><option value={60}>1 hour</option><option value={1440}>24 hours</option><option value={10080}>7 days</option></select>
           {lastProof && <p className="note">⏳ Current proof expires in <b>{countdown}</b> · Holder: <b>{lastProof.holderHint}</b> · Challenge: <b>{lastProof.challenge}</b> · One-time: <b>YES</b></p>}
-          <p className="note">Will NOT reveal: <b>{claim.hidden}</b>. {profile ? "Your result: " + (claim.check(profile) ? "YES ✅" : "NO ❌") : "Unlock vault to create."}</p>
-          <button className="btn green" onClick={createProof}>Create proof</button>
+          <p className="note">Will NOT reveal: <b>{claim.hidden}</b>. {profile ? "Your result: " + (claim.check(profile) ? "YES ✅" : "NO ❌") + " · ⏰ Vault auto-locks in " + autoLockCountdown + " if idle, and immediately after this proof." : "Unlock vault to create."}</p>
+          <div className="pinbox" id="proof-pin-box">
+            <label htmlFor="proof-pin-input">🔑 STEP 3 — Enter your vault PIN / password (every proof)</label>
+            <input id="proof-pin-input" type="password" value={proofPin} onChange={(e) => { setProofPin(e.target.value); setProofPinError(""); touchActivity(); }} placeholder="Your vault password — demo: demo1234" autoComplete="current-password" />
+            <p className="note" style={{ margin: "8px 0 0" }}><b>Why again?</b> So a friend who takes your unlocked phone cannot prove as you. Wrong PIN = <b>no proof</b>. 3 wrong tries = <b>60-second lockout</b>. After the proof, vault <b>auto-locks</b>.</p>
+            {proofPinError && <div className="bad" style={{ marginTop: 12 }}><b>{proofPinError}</b></div>}
+            {lockoutRemainingSec > 0 && <div className="bad" style={{ marginTop: 12 }}><div className="big">🔒 Locked — wait {lockoutRemainingSec}s</div><p>Too many wrong PIN attempts. Proof creation is blocked until the countdown ends.</p></div>}
+          </div>
+          <button className="btn green" onClick={createProof} disabled={lockoutRemainingSec > 0}>{lockoutRemainingSec > 0 ? "🔒 Locked — wait " + lockoutRemainingSec + "s" : "Create proof"}</button>
           {proofText && <><h3>Share this proof code / link text</h3><div className="mono">{proofText}</div><button className="btn ghost" onClick={() => copyText(proofText)}>Copy proof</button><button className="btn ghost" onClick={() => copyText(shareLink)}>Copy share link</button><button className="btn ghost" onClick={() => downloadFile("sealed-proof-card.txt", proofCardText())}>⬇ Proof card</button><button className="btn ghost" onClick={() => setTab("verify")}>Go to Verify →</button>{qrUrl && <div className="qrbox"><h3>📷 QR Proof</h3>{/* eslint-disable-next-line @next/next/no-img-element */}<img src={qrUrl} alt="QR code for Sealed proof" width={220} height={220} /></div>}</>}
         </section>
       )}
@@ -686,7 +812,8 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
             <div className={verifyResult.status.startsWith("VALID") ? "ok" : verifyResult.status === "EXPIRED" || verifyResult.status === "REVOKED" ? "warn" : "bad"} style={{ marginTop: 16 }}>
               <div className="big">{verifyResult.status}</div>
               <p><b>{verifyResult.payload.claimLabel}: {verifyResult.payload.result ? "YES" : "NO"}</b></p>
-              <p>Expires: {new Date(verifyResult.payload.expiry).toLocaleString()} {lastProof?.id === verifyResult.payload.id && <>(in <b>{countdown}</b>)</>}<br />Holder hint: <b>{verifyResult.payload.holderHint || "-"}</b> — ask the person to unlock their vault live on their own phone to show it is theirs.<br />Verifier challenge in proof: <b>{verifyResult.payload.challenge || "none — old proof"}</b> · One-time: <b>{verifyResult.payload.oneTime ? "YES" : "NO"}</b><br />Proof ID: {verifyResult.payload.id}<br />Hash commitment: <span className="mono" style={{ display: "block" }}>{verifyResult.payload.commitment}</span></p>
+              <div className="holdercheck"><b>👤 Holder check — is this really their phone?</b><br />Holder: <b>{verifyResult.payload.holderHint || "-"}</b><br />Ask the person to <b>unlock their vault live on their own phone</b> in front of you (they enter their PIN — never tell it to you). If they cannot unlock it, <b>do not accept</b> — it may be a borrowed / stolen phone.</div>
+              <p>Expires: {new Date(verifyResult.payload.expiry).toLocaleString()} {lastProof?.id === verifyResult.payload.id && <>(in <b>{countdown}</b>)</>}<br />Verifier challenge in proof: <b>{verifyResult.payload.challenge || "none — old proof"}</b> · One-time: <b>{verifyResult.payload.oneTime ? "YES" : "NO"}</b><br />Proof ID: {verifyResult.payload.id}<br />Hash commitment: <span className="mono" style={{ display: "block" }}>{verifyResult.payload.commitment}</span></p>
               {trustBadge(verifyResult)}
               <p><b>Raw data NOT revealed:</b> exact date of birth, exact income, full address/city, college details, health note, password, vault contents.</p>
             </div>
@@ -702,7 +829,16 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
             <div className="stat"><b>{validCount}</b><span>valid proofs</span></div>
             <div className="stat"><b>{verifications.length - validCount}</b><span>expired / revoked / invalid</span></div>
             <div className="stat"><b>{fieldsNotShared}</b><span>data fields NOT shared</span></div>
+            <div className="stat" style={fraudAlerts.length ? { borderColor: "#d92d20", background: "#fef1f0" } : undefined}><b>{fraudAlerts.length} 🚨</b><span>fraud alerts blocked (replay / sharing / tamper / wrong code)</span></div>
           </div>
+          <h3>🚨 Fraud Protection — alerts blocked on this verifier</h3>
+          <div className="grid">
+            <div className="stat"><b>{fraudByType("ALREADY USED")}</b><span>QR sharing / screenshot / replay blocked — ALREADY USED</span></div>
+            <div className="stat"><b>{fraudByType("WRONG CHALLENGE")}</b><span>old Yes shown to wrong verifier — WRONG CHALLENGE</span></div>
+            <div className="stat"><b>{fraudByType("TAMPERED") + fraudByType("SIGNATURE FAILED") + fraudByType("NOT A SEALED")}</b><span>tampering / fake proof / fake issuer signature — INVALID</span></div>
+            <div className="stat"><b>{fraudByType("EXPIRED") + fraudByType("REVOKED")}</b><span>expired / revoked proofs rejected</span></div>
+          </div>
+          <p className="note"><b>Verifier fraud checklist:</b> 1) Accept only <b>Issuer-verified ✓ signature VALID</b> for age / income / student — reject self-claimed. 2) Check holder: ask person to <b>unlock vault live</b> on their phone. 3) Your 4-digit code must match — it rotates after every VALID proof. 4) Any 🚨 status above = <b>do not accept</b>, ask for a fresh proof. Honest limit: demo issuer keys are simulated; real life needs a trusted issuer registry (DigiLocker / bank / government) so a fake issuer cannot sign.</p>
           {verifications.length === 0 && <p className="note">No verifications yet. Run demo or verify a proof.</p>}
           {verifications.slice(0, 10).map((v, i) => <div className="row" key={i}><div><span className="pill">{v.status}</span><b>{v.claimLabel}</b></div><span className="small">{new Date(v.time).toLocaleTimeString()}</span></div>)}
           <button className="btn ghost" onClick={() => downloadFile("sealed-audit-log.json", JSON.stringify({ audit, verifications, issued: issued.map(({ id, claimLabel, result, expiry, revoked, used }) => ({ id, claimLabel, result, expiry, revoked, used: !!used })) }, null, 2), "application/json")}>⬇ Export audit log (JSON)</button>
@@ -744,7 +880,7 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
           </div>
           <h3>Roadmap</h3>
           <div className="row"><div><b>Now — Hackathon prototype</b><div className="small">AES-GCM vault, hash-commitment proofs, ECDSA issuer-signed credentials (demo issuers), QR/share link, revoke, audit</div></div><span className="pill">LIVE</span></div>
-          <div className="row"><div><b>Next 3 months</b><div className="small">DigiLocker / real Bank-College-Government issuer integration, true ZK range proofs (age/income), W3C Verifiable Credentials + DIDs</div></div><span className="pill">ZK + DID</span></div>
+          <div className="row"><div><b>Next 3 months</b><div className="small">DigiLocker / real Bank-College-Government issuer integration, true ZK range proofs (age/income), W3C Verifiable Credentials + DIDs, WebAuthn fingerprint / Face ID per proof, remote revoke for lost phones</div></div><span className="pill">ZK + DID</span></div>
           <div className="row"><div><b>Next 6 months</b><div className="small">On-chain revocation registry, verifier SDK, pilot with shops / rental platforms in India & Thailand</div></div><span className="pill">PILOT</span></div>
           <p className="note">Honest today, credible tomorrow: real encryption now, ZK next — no fake claims.</p>
         </section>
@@ -784,10 +920,21 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
         <section className="card">
           <h2>🎯 Threat Model — honest scope</h2>
           <div className="grid">
-            <div><h3>We protect from</h3><ul><li>Companies over-collecting KYC documents</li><li>Data leaks of stored document copies</li><li>Over-sharing: age check revealing full DOB + address</li><li>Proofs living forever — expiry + revoke</li><li><b>Fake self-claimed age/income</b> — anyone typing age 18 gets only “Self-claimed (not verified)”; trusted proofs need Bank/College/Government issuer signature (ECDSA P-256), tampering claim breaks signature</li><li><b>Sharing a Yes to a friend</b> — one-time use (second scan: ALREADY USED) + verifier 4-digit challenge (old Yes: WRONG CHALLENGE) + 2-minute expiry for age/student/bank</li></ul></div>
+            <div><h3>We protect from</h3><ul><li>Companies over-collecting KYC documents</li><li>Data leaks of stored document copies</li><li>Over-sharing: age check revealing full DOB + address</li><li>Proofs living forever — expiry + revoke</li><li><b>Fake self-claimed age/income</b> — anyone typing age 18 gets only “Self-claimed (not verified)”; trusted proofs need Bank/College/Government issuer signature (ECDSA P-256), tampering claim breaks signature</li><li><b>Sharing a Yes to a friend</b> — one-time use (second scan: ALREADY USED) + verifier 4-digit challenge (old Yes: WRONG CHALLENGE) + 2-minute expiry for age/student/bank</li><li><b>Stolen / borrowed phone</b> — vault stays locked with only ciphertext on the phone; <b>every proof re-asks the vault PIN</b> (wrong PIN = no proof, checked by real AES-GCM decryption, no stored password); <b>auto-lock</b> after each proof and after 2 minutes idle; <b>3 wrong tries = 60-second lockout</b> that survives reload; verifier holder check: ask person to unlock vault live. Roadmap: fingerprint / Face ID via WebAuthn + remote revoke from another device</li></ul></div>
             <div><h3>How it works</h3><ul><li>PBKDF2 password → AES-GCM vault on device</li><li>SHA-256 hash commitment + nonce per proof</li><li>Verifier sees Yes/No, expiry, hash only</li><li>Tampering breaks proof hash → INVALID</li></ul></div>
-            <div><h3>What we do NOT claim</h3><ul><li>Not a full ZK-SNARK yet</li><li>Demo issuers simulate document check in-browser; real DigiLocker / government DID / bank key-registry integration is roadmap — verifier must trust the issuer key, not just any signature</li><li>Revocation registry is local in prototype</li><li>Full identity binding is roadmap: DID + biometric / issuer-signed credentials. Today: masked holder hint (first letter + device hash) + ask holder to unlock vault live</li><li>Roadmap: DigiLocker / real issuer integration, ZK proofs, DID credentials, on-chain revocation</li></ul></div>
+            <div><h3>What we do NOT claim</h3><ul><li>Not a full ZK-SNARK yet</li><li>Demo issuers simulate document check in-browser; real DigiLocker / government DID / bank key-registry integration is roadmap — verifier must trust the issuer key, not just any signature</li><li>Revocation registry is local in prototype</li><li>Full identity binding is roadmap: DID + biometric (WebAuthn fingerprint / Face ID) + remote revoke if phone is lost. Today: PIN required for every proof + auto-lock + wrong-try lockout + masked holder hint (first letter + device hash) + verifier asks holder to unlock vault live. If someone knows your PIN and has your phone, they can prove as you — same as a bank app; keep PIN secret</li><li>Roadmap: DigiLocker / real issuer integration, ZK proofs, DID credentials, on-chain revocation, WebAuthn biometric unlock, remote revoke</li></ul></div>
           </div>
+          <h3>🚨 Fraud Protection — high fraud chance, protection for each type</h3>
+          <p className="note">Yes, fraud chance is high in identity checks — so every fraud type has a specific protection, and the verifier dashboard counts blocked fraud alerts. Honest limits are stated, not hidden.</p>
+          <div className="fraudgrid">
+            <div className="fraud"><b>🎭 Fake self-claim</b><p>Fraud: anyone types “age 18 / income high” themselves.</p><p className="shield">🛡️ Protection: issuer signature.</p><p>Trusted proof needs Bank / College / Government ECDSA signature. Self-typed = labeled <b>Self-claimed (not verified)</b>, verifier rejects it.</p></div>
+            <div className="fraud"><b>📸 QR sharing / screenshot</b><p>Fraud: eligible person shares Yes QR to a friend.</p><p className="shield">🛡️ Protection: one-time + challenge + 2-minute expiry.</p><p>Second scan = <b>ALREADY USED</b>, old code = <b>WRONG CHALLENGE</b>, screenshot dies in 2 minutes.</p></div>
+            <div className="fraud"><b>📱 Stolen / borrowed phone</b><p>Fraud: friend takes your phone and proves everywhere as you.</p><p className="shield">🛡️ Protection: PIN per proof + auto-lock.</p><p>Every proof re-asks vault PIN (wrong = no proof), vault auto-locks after each proof + 2 min idle, 3 wrong PINs = 60s lockout. Verifier holder check: unlock vault live.</p></div>
+            <div className="fraud"><b>🏛️ Fake issuer</b><p>Fraud: attacker makes their own “bank” and signs fake credentials.</p><p className="shield">🛡️ Protection today: signature check + honest label. Roadmap: trusted issuer registry.</p><p>Signature proves “signed by that key”, not “key is a real bank”. Real life: DigiLocker / government DID / bank key registry — verifier trusts only listed issuer keys. <b>Not faked in demo.</b></p></div>
+            <div className="fraud"><b>🔁 Replay attack</b><p>Fraud: capture a valid proof and send it again later / elsewhere.</p><p className="shield">🛡️ Protection: random nonce + used-proof list + challenge.</p><p>Each proof has unique ID + nonce; verifier marks it used, challenge rotates after VALID, expiry kills old proofs.</p></div>
+            <div className="fraud"><b>✏️ Tampering</b><p>Fraud: edit proof from NO to YES, or change claim / holder.</p><p className="shield">🛡️ Protection: SHA-256 hash + issuer signature.</p><p>Any change breaks hash / signature → <b>INVALID — TAMPERED / SIGNATURE FAILED</b>. Change one character and test it.</p></div>
+          </div>
+          <div className="warn"><b>Honest limits:</b> if someone knows your PIN <i>and</i> has your phone, they can prove as you (same as a bank app) — keep PIN secret; fingerprint/Face ID (WebAuthn) + remote revoke are roadmap. Revocation / used-proof lists are local to this device in the prototype; production needs a shared revocation registry. Demo issuers simulate the document check.</div>
           <p className="note"><b>Why now:</b> AI + digital KYC means more copies of identity data everywhere. Sealed flips it: data stays with the person, only proofs travel.</p>
         </section>
       )}

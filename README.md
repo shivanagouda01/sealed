@@ -146,3 +146,43 @@ web dashboard + issuer dashboard, separate logins.
 
 Shared logic/components in `app/sealed-app.tsx`; each route is a thin page passing
 its portal + starting tab. Top nav + footer nav link all portals on every route.
+
+## Holder protection — stolen / borrowed phone cannot prove as you
+
+Problem: a friend takes your phone and uses your proofs everywhere.
+Fix, together:
+
+1. **PIN required for EVERY proof** — Create Proof STEP 3 re-asks the vault
+   PIN/password. It is checked by real AES-GCM decryption of the stored vault
+   (no password is stored to compare). Wrong PIN = no proof. Unlocking once is
+   not enough.
+2. **Auto-lock** — vault locks itself immediately after each proof (QR stays on
+   screen to show the verifier) and after 2 minutes of no activity.
+3. **Wrong-try lockout** — 3 wrong passwords/PINs (unlock or proof PIN) lock the
+   vault for 60 seconds with a live countdown, persisted so reload does not reset it.
+4. **Verifier holder check** — result prominently shows holder hint + "Ask the
+   person to unlock their vault live on their own phone. If they cannot, do not
+   accept — borrowed/stolen phone."
+5. Demo auto-fills the demo PIN (`demo1234`) in a visible PIN field; real PIN is
+   known only to the owner. Roadmap: WebAuthn fingerprint/Face ID + remote revoke.
+
+Pitch line: "Even if someone takes your phone, they cannot prove as you — every
+proof needs your PIN, and the vault auto-locks after each proof."
+
+## Fraud Protection — fraud type → protection
+
+Fraud chance in identity checks is high, so Threat Model lists each fraud type
+with its protection, and the Verifier Dashboard counts blocked fraud alerts
+(ALREADY USED / WRONG CHALLENGE / INVALID / EXPIRED / REVOKED):
+
+- **Fake self-claim** → issuer ECDSA signature; self-typed labeled not verified.
+- **QR sharing / screenshot** → one-time use + verifier challenge + 2-min expiry.
+- **Stolen / borrowed phone** → PIN per proof + auto-lock + 60s lockout + holder check.
+- **Fake issuer** → signature check today; trusted issuer registry (DigiLocker /
+  government DID / bank keys) is roadmap — honest limit, not faked.
+- **Replay** → random nonce + unique proof ID + used-proof list + rotating challenge.
+- **Tampering** → SHA-256 proof hash + issuer signature → INVALID.
+
+Honest limits: PIN + phone together can still prove as you (like a bank app);
+revocation/used lists are local in this prototype; demo issuers simulate the
+document check.
