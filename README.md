@@ -88,3 +88,29 @@ Plus a masked holder hint (first letter + short device hash); verifier can ask t
 person to unlock their vault live on their own phone. Full identity binding
 (DID/biometric/issuer-signed credentials) is roadmap — honest labeling kept.
 Demo Mode auto-fills the challenge and shows the sharing test: verify again → ALREADY USED.
+
+## Issuer Verification — self-typed data is NOT trusted
+
+Trust problem: anyone can open the website, type age 18 themselves, and make a proof.
+That proof is now clearly labeled **Self-claimed (not verified)** — verifier can reject it.
+
+Trusted flow: **Bank / College / Government ID issuer checks the document once**
+(Aadhaar/passport, salary slip/bank statement, student ID) **and signs a credential**
+with a real **ECDSA P-256** signature (Web Crypto). Signature covers credential hash of
+claim + result + holder hint + issued/expiry. Private key stays issuer-side (demo) and is
+never in a proof; proof carries issuer public key + signature. Verifier checks signature:
+tampering claim/result/holder breaks it → **INVALID — ISSUER SIGNATURE FAILED**.
+Verifier result shows **Issuer-verified ✓ signed by Bank/College/Govt — signature VALID**
+or **Self-claimed (not verified)**.
+
+Judge Demo (Age 18+) and Bank/Age/Student/Income scenarios use issuer-verified
+credentials by default. Medicine/family stays self-claimed.
+
+Honest demo limit: demo issuer keys are generated in-browser and document check is
+simulated. A signature proves "signed by that key"; real life verifier must check the
+key belongs to a trusted issuer — **roadmap: DigiLocker / government DID issuer / bank
+key registry integration**, then ZK proofs + on-chain revocation.
+
+Pitch line: "Anyone typing age 18 is only self-claimed. In Sealed, Bank, College or
+Government checks your document once and signs it. After that you prove Yes/No forever
+without showing the document again — and tampering breaks the signature."

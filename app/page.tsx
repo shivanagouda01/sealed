@@ -3,14 +3,23 @@ import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 
 type Profile = { name: string; dob: string; state: string; city: string; income: number; student: boolean; medicineTaken: boolean; healthNote: string };
-type ProofPayload = { v: number; id: string; claimId: string; claimLabel: string; result: boolean; expiry: number; issuedAt: number; nonce: string; commitment: string; hash: string; challenge?: string; holderHint?: string; oneTime?: boolean };
+type IssuerId = "bank" | "college" | "govt";
+type Credential = { issuer: IssuerId; issuerLabel: string; claimId: string; claimLabel: string; result: boolean; holderHint: string; issuedAt: number; credExpiry: number; credHash: string; signature: string; pubJwk: JsonWebKey; keyFingerprint: string };
+type ProofPayload = { v: number; id: string; claimId: string; claimLabel: string; result: boolean; expiry: number; issuedAt: number; nonce: string; commitment: string; hash: string; challenge?: string; holderHint?: string; oneTime?: boolean; trust?: "self" | "issuer"; credential?: Credential };
+const ISSUERS: { id: IssuerId; icon: string; label: string; checks: string; claims: string[] }[] = [
+  { id: "bank", icon: "🏦", label: "Bank", checks: "Bank checks salary slip / bank statement / Aadhaar once at account opening or loan time, then signs.", claims: ["income50k", "bank"] },
+  { id: "college", icon: "🎓", label: "College", checks: "College checks student ID / enrollment once, then signs.", claims: ["student"] },
+  { id: "govt", icon: "🪪", label: "Government ID issuer", checks: "Government issuer checks Aadhaar / passport once, then signs. Real life: DigiLocker / government DID issuer.", claims: ["age18", "karnataka"] },
+];
+function issuerForClaim(cid: string): IssuerId | null { const f = ISSUERS.find((i) => i.claims.includes(cid)); return f ? f.id : null; }
+function issuerLabel(id: string) { return ISSUERS.find((i) => i.id === id)?.label || id; }
 type Issued = ProofPayload & { revoked: boolean; used?: boolean };
 type Audit = { time: number; action: string; detail: string };
 type Verification = { time: number; status: string; claimLabel: string; proofId: string };
 const SCENARIOS = [
-  { id: "age18", icon: "🍺", title: "Age check — bar / shop", who: "Shop asks: 18+?", hides: "Exact date of birth, name, address" },
-  { id: "student", icon: "🎓", title: "Student discount", who: "Store asks: student?", hides: "College, enrollment no., marks" },
-  { id: "income50k", icon: "🏠", title: "Income check — loan / rent", who: "Landlord asks: income above ₹50k?", hides: "Exact salary, employer, bank details" },
+  { id: "age18", icon: "🍺", title: "Age check — bar / shop", who: "Shop asks: 18+? Government ID issuer checked DOB once and signed — shop sees only Yes.", hides: "Exact date of birth, name, address" },
+  { id: "student", icon: "🎓", title: "Student discount", who: "Store asks: student? College checked student ID once and signed.", hides: "College, enrollment no., marks" },
+  { id: "income50k", icon: "🏠", title: "Income check — loan / rent", who: "Landlord asks: income above ₹50k? Bank checked income once and signed.", hides: "Exact salary, employer, bank details" },
   { id: "medicine", icon: "💊", title: "Medicine taken — family", who: "Family asks: medicine taken today?", hides: "Health note, diagnosis, full record" },
   { id: "bank", icon: "🏦", title: "Bank account opening / loan check", who: "Bank asks: income above limit + age 18+ + city? Normal way: salary slip, bank statement and Aadhaar copies stored by the bank. Sealed way: proof shows only Income above limit YES + Age 18+ YES.", hides: "Salary slip, bank statement, account number, exact income, exact date of birth" },
 ];
@@ -24,6 +33,44 @@ function b64urlEncode(text: string) { return btoa(unescape(encodeURIComponent(te
 function b64urlDecode(text: string) { const pad = text.length % 4 ? "=".repeat(4 - (text.length % 4)) : ""; return decodeURIComponent(escape(atob(text.replace(/-/g, "+").replace(/_/g, "/") + pad))); }
 function hex(bytes: Uint8Array) { return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join(""); }
 async function sha256Hex(text: string) { const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)); return hex(new Uint8Array(buf)); }
+async function holderHintFor(p: Profile) { const deviceHash = (await sha256Hex(navigator.userAgent + "|" + navigator.language + "|" + screen.width + "x" + screen.height)).slice(0, 6); return (p.name.trim()[0] || "?").toUpperCase() + "••• · device " + deviceHash; }
+function credentialMessage(c: Omit<Credential, "credHash" | "signature" | "pubJwk" | "keyFingerprint">) { return JSON.stringify({ issuer: c.issuer, claimId: c.claimId, claimLabel: c.claimLabel, result: c.result, holderHint: c.holderHint, issuedAt: c.issuedAt, credExpiry: c.credExpiry }); }
+// Demo issuer keys: ECDSA P-256 keypair generated in browser. Private key stays on the
+// (simulated) issuer side in this demo and is NEVER put in a proof. Only the public key
+// + signature travel with the credential, so any verifier can check the signature.
+async function demoIssuerKeypair(issuer: IssuerId) {
+  const storeKey = "sealed_demo_issuer_keys";
+  let all: any = {};
+  try { all = JSON.parse(localStorage.getItem(storeKey) || "{}"); } catch {}
+  if (all[issuer]?.privJwk && all[issuer]?.pubJwk) {
+    const priv = await crypto.subtle.importKey("jwk", all[issuer].privJwk, { name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+    return { priv, pubJwk: all[issuer].pubJwk as JsonWebKey };
+  }
+  const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const pubJwk = await crypto.subtle.exportKey("jwk", kp.publicKey);
+  const privJwk = await crypto.subtle.exportKey("jwk", kp.privateKey);
+  all[issuer] = { pubJwk, privJwk };
+  try { localStorage.setItem(storeKey, JSON.stringify(all)); } catch {}
+  return { priv: kp.privateKey, pubJwk };
+}
+async function signCredential(p: Profile, cid: string, issuer: IssuerId): Promise<Credential> {
+  const claim = CLAIMS.find((c) => c.id === cid)!;
+  const base = { issuer, issuerLabel: issuerLabel(issuer), claimId: claim.id, claimLabel: claim.label, result: claim.check(p), holderHint: await holderHintFor(p), issuedAt: Date.now(), credExpiry: Date.now() + 365 * 24 * 3600 * 1000 };
+  const credHash = await sha256Hex(credentialMessage(base));
+  const { priv, pubJwk } = await demoIssuerKeypair(issuer);
+  const sigBuf = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, priv, new TextEncoder().encode(credHash));
+  const keyFingerprint = (await sha256Hex((pubJwk.x || "") + "|" + (pubJwk.y || ""))).slice(0, 12);
+  return { ...base, credHash, signature: bytesToB64(new Uint8Array(sigBuf)), pubJwk, keyFingerprint };
+}
+async function verifyCredentialSignature(cred: Credential): Promise<boolean> {
+  try {
+    if (!cred || !ISSUERS.some((i) => i.id === cred.issuer)) return false;
+    const expectedHash = await sha256Hex(credentialMessage(cred));
+    if (expectedHash !== cred.credHash) return false;
+    const pub = await crypto.subtle.importKey("jwk", cred.pubJwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, b64ToBytes(cred.signature) as BufferSource, new TextEncoder().encode(cred.credHash));
+  } catch { return false; }
+}
 async function deriveKey(password: string, salt: Uint8Array) {
   const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt as BufferSource, iterations: 120000, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
@@ -81,6 +128,10 @@ export default function Page() {
   const [verifications, setVerifications] = useState<Verification[]>([]);
   const [scenarioTitle, setScenarioTitle] = useState("");
   const [replacingVault, setReplacingVault] = useState(false);
+  const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [trustMode, setTrustMode] = useState<"issuer" | "self">("issuer");
+  const [issuerPick, setIssuerPick] = useState<IssuerId>("govt");
+  const [issuerClaim, setIssuerClaim] = useState("age18");
 
   const t = lang === "th"
     ? { badge: "แทร็ก Privacy & Data Sovereignty", title: "พิสูจน์ โดยไม่เปิดเผย", sub: "เก็บข้อมูลส่วนตัวแบบเข้ารหัสในเครื่องของคุณ แชร์เฉพาะข้อพิสูจน์เดียว เช่น อายุ 18+ โดยไม่เปิดเผยวันเกิดจริง", demo: "โหมดสาธิตสำหรับกรรมการ", vault: "ตู้นิรภัยของฉัน", create: "สร้างข้อพิสูจน์", verify: "ตรวจสอบข้อพิสูจน์" }
@@ -97,6 +148,7 @@ export default function Page() {
       const usedIds: string[] = JSON.parse(localStorage.getItem("sealed_used_proofs") || "[]"); setIssued((JSON.parse(localStorage.getItem("sealed_issued") || "[]") as Issued[]).map((i) => ({ ...i, used: i.used || usedIds.includes(i.id) })));
       setAudit(JSON.parse(localStorage.getItem("sealed_audit") || "[]"));
       setVerifications(JSON.parse(localStorage.getItem("sealed_verifications") || "[]"));
+      setCredentials(JSON.parse(localStorage.getItem("sealed_credentials") || "[]"));
       const m = window.location.hash.match(/proof=([^&]+)/);
       if (m) {
         const text = decodeURIComponent(m[1]);
@@ -117,6 +169,23 @@ export default function Page() {
     setAudit(next); localStorage.setItem("sealed_audit", JSON.stringify(next)); return next;
   }
   function saveIssued(next: Issued[]) { setIssued(next); localStorage.setItem("sealed_issued", JSON.stringify(next)); }
+  function saveCredentials(next: Credential[]) { setCredentials(next); localStorage.setItem("sealed_credentials", JSON.stringify(next)); }
+  function credentialFor(cid: string, list?: Credential[]) { return (list || credentials).find((c) => c.claimId === cid && c.credExpiry > Date.now()); }
+  async function obtainCredential(p: Profile, cid: string, issuer?: IssuerId) {
+    const iss = issuer || issuerForClaim(cid);
+    if (!iss) return null;
+    const cred = await signCredential(p, cid, iss);
+    const existing: Credential[] = JSON.parse(localStorage.getItem("sealed_credentials") || "[]");
+    saveCredentials([cred, ...existing.filter((c) => c.claimId !== cid)]);
+    addAudit("Issuer signed credential", cred.issuerLabel + " signed: " + cred.claimLabel + " = " + (cred.result ? "YES" : "NO"));
+    return cred;
+  }
+  async function issuerSignNow() {
+    if (!profile) { setMsg("Unlock your vault first. Then the issuer checks your document once and signs — in this demo the document check is simulated, the ECDSA signature is real."); setTab("vault"); return; }
+    if (!ISSUERS.find((i) => i.id === issuerPick)?.claims.includes(issuerClaim)) { setMsg("⚠️ " + issuerLabel(issuerPick) + " does not issue that claim. Bank signs income, College signs student, Government ID issuer signs age / Karnataka."); return; }
+    const cred = await obtainCredential(profile, issuerClaim, issuerPick);
+    if (cred) setMsg("✅ Issuer-verified credential signed by " + cred.issuerLabel + ": " + cred.claimLabel + " = " + (cred.result ? "YES" : "NO") + ". Now create a proof — verifier will see Issuer-verified ✓, not self-claimed.");
+  }
   function recordVerification(r: any) {
     if (!r) return;
     setVerifications((prev) => {
@@ -143,7 +212,7 @@ export default function Page() {
   }
   function proofCardText() {
     if (!lastProof) return proofText;
-    return ["SEALED — PROOF CARD", "Prove Without Revealing", "", "Claim: " + lastProof.claimLabel, "Result: " + (lastProof.result ? "YES" : "NO"), "Expires: " + new Date(lastProof.expiry).toLocaleString(), "Proof ID: " + lastProof.id, "One-time use: YES — second verification shows ALREADY USED", "Verifier challenge: " + (lastProof.challenge || "-"), "Holder hint: " + (lastProof.holderHint || "-"), "SHA-256 commitment: " + lastProof.commitment, "Nonce: " + lastProof.nonce, "", "Share link: " + shareLink, "", "Proof code:", proofText, "", "Raw data NOT in this proof: name, exact DOB, exact income, address, health note.", "Honest prototype: hash-commitment selective disclosure, not a full ZK-SNARK yet."].join("\n");
+    return ["SEALED — PROOF CARD", "Prove Without Revealing", "", "Claim: " + lastProof.claimLabel, "Result: " + (lastProof.result ? "YES" : "NO"), "Expires: " + new Date(lastProof.expiry).toLocaleString(), "Proof ID: " + lastProof.id, "Trust: " + (lastProof.trust === "issuer" && lastProof.credential ? "Issuer-verified ✓ signed by " + lastProof.credential.issuerLabel + " (ECDSA P-256, key " + lastProof.credential.keyFingerprint + ")" : "Self-claimed (not verified) — typed by the person, verifier can reject"), "One-time use: YES — second verification shows ALREADY USED", "Verifier challenge: " + (lastProof.challenge || "-"), "Holder hint: " + (lastProof.holderHint || "-"), "SHA-256 commitment: " + lastProof.commitment, "Nonce: " + lastProof.nonce, "", "Share link: " + shareLink, "", "Proof code:", proofText, "", "Raw data NOT in this proof: name, exact DOB, exact income, address, health note.", "Honest prototype: hash-commitment selective disclosure, not a full ZK-SNARK yet."].join("\n");
   }
 
   async function createVaultWith(p: Profile, pw: string) {
@@ -182,13 +251,13 @@ export default function Page() {
     setProfile(form); setCipherPreview(enc.ct); setMsg("✅ Profile re-encrypted and saved as ciphertext only.");
   }
 
-  async function issueProofFor(p: Profile, cid: string, minutes: number, baseIssued?: Issued[], challenge?: string) {
+  async function issueProofFor(p: Profile, cid: string, minutes: number, baseIssued?: Issued[], challenge?: string, credential?: Credential | null) {
     const claim = CLAIMS.find((c) => c.id === cid)!;
     const nonce = hex(crypto.getRandomValues(new Uint8Array(12)));
     const commitment = await sha256Hex(claim.id + "|" + claim.raw(p) + "|" + nonce);
-    const deviceHash = (await sha256Hex(navigator.userAgent + "|" + navigator.language + "|" + screen.width + "x" + screen.height)).slice(0, 6);
-    const holderHint = (p.name.trim()[0] || "?").toUpperCase() + "••• · device " + deviceHash;
-    const payload: Omit<ProofPayload, "hash"> = { v: 2, id: hex(crypto.getRandomValues(new Uint8Array(8))), claimId: claim.id, claimLabel: claim.label, result: claim.check(p), expiry: Date.now() + minutes * 60000, issuedAt: Date.now(), nonce, commitment, challenge: challenge || verifierChallenge || localStorage.getItem("sealed_verifier_challenge") || "", holderHint, oneTime: true };
+    const holderHint = await holderHintFor(p);
+    const cred = credential && credential.claimId === cid && credential.result === claim.check(p) && credential.holderHint === holderHint ? credential : null;
+    const payload: Omit<ProofPayload, "hash"> = { v: 3, id: hex(crypto.getRandomValues(new Uint8Array(8))), claimId: claim.id, claimLabel: claim.label, result: claim.check(p), expiry: Date.now() + minutes * 60000, issuedAt: Date.now(), nonce, commitment, challenge: challenge || verifierChallenge || localStorage.getItem("sealed_verifier_challenge") || "", holderHint, oneTime: true, trust: cred ? "issuer" : "self", ...(cred ? { credential: cred } : {}) };
     const hash = await sha256Hex(JSON.stringify(payload));
     const full: ProofPayload = { ...payload, hash };
     const text = "SEALED1." + b64urlEncode(JSON.stringify(full));
@@ -207,10 +276,20 @@ export default function Page() {
     }
     setCodeError("");
     const usedChallenge = challengeInput.trim();
-    const { text } = await issueProofFor(profile, claimId, expiryMin, undefined, usedChallenge);
+    let cred: Credential | null = null;
+    if (trustMode === "issuer") {
+      cred = credentialFor(claimId) || null;
+      if (!cred) {
+        const iss = issuerForClaim(claimId);
+        if (!iss) { setMsg("⚠️ No issuer signs this claim in the demo (medicine is self-claimed / family). Switch to Self-claimed, or pick Age / Income / Student / Bank / Karnataka for issuer-verified."); return; }
+        setMsg("🏛️ No " + issuerLabel(iss) + " signature yet for this claim. Go to the Issuer tab: issuer checks your document once and signs. Anyone typing age 18 themselves is only self-claimed — that is why this step exists.");
+        setIssuerPick(iss); setIssuerClaim(claimId); setTab("issuer"); return;
+      }
+    }
+    const { text } = await issueProofFor(profile, claimId, expiryMin, undefined, usedChallenge, cred);
     setProofText(text); setVerifyInput(text); setVerifyResult(null); setChallengeInput("");
     addAudit("Proof created", CLAIMS.find((c) => c.id === claimId)?.label || claimId);
-    setMsg("✅ One-time proof created for verifier challenge " + usedChallenge + ". It works once, for this verifier, before expiry — sharing it to a friend will fail. Challenge box cleared — enter a fresh code for the next proof.");
+    setMsg("✅ One-time " + (cred ? "Issuer-verified ✓ proof (signed by " + cred.issuerLabel + ")" : "Self-claimed (not verified) proof") + " created for verifier challenge " + usedChallenge + ". It works once, for this verifier, before expiry — sharing it to a friend will fail. Challenge box cleared — enter a fresh code for the next proof.");
   }
 
   async function verifyProofText(text: string, baseIssued?: Issued[]) {
@@ -223,7 +302,14 @@ export default function Page() {
       const record = registry.find((i) => i.id === payload.id);
       const currentChallenge = localStorage.getItem("sealed_verifier_challenge") || verifierChallenge;
       let status = "VALID";
+      let sigValid: boolean | null = null;
+      if (payload.trust === "issuer") {
+        sigValid = payload.credential ? await verifyCredentialSignature(payload.credential) : false;
+        const c = payload.credential;
+        if (!c || !sigValid || c.claimId !== payload.claimId || c.result !== payload.result || c.holderHint !== payload.holderHint || c.credExpiry <= Date.now()) sigValid = false;
+      }
       if (recomputed !== hash) status = "INVALID — TAMPERED";
+      else if (payload.trust === "issuer" && !sigValid) status = "INVALID — ISSUER SIGNATURE FAILED";
       else if (record?.revoked) status = "REVOKED";
       else if (Date.now() > payload.expiry) status = "EXPIRED";
       else if (payload.oneTime && usedProofIds().includes(payload.id)) status = "ALREADY USED";
@@ -235,8 +321,8 @@ export default function Page() {
         saveIssued(reg.map((i) => (i.id === payload.id ? { ...i, used: true } : i)));
         rotateChallenge();
       }
-      return { status, payload };
-    } catch { return { status: "INVALID — NOT A SEALED PROOF", payload: null }; }
+      return { status, payload, sigValid, trust: payload.trust || "self" };
+    } catch { return { status: "INVALID — NOT A SEALED PROOF", payload: null, sigValid: null, trust: "self" }; }
   }
   async function verify() {
     const r = await verifyProofText(verifyInput);
@@ -267,9 +353,10 @@ export default function Page() {
     await createVaultWith(sampleProfile, "demo1234");
     setPassword("demo1234");
     let a = addAudit("Demo vault created", "Sample person, clearly labeled demo data");
-    setDemoStep(2); setMsg("Demo Step 2/4: Issuing Age 18+ proof — date of birth stays sealed…");
+    setDemoStep(2); setMsg("Demo Step 2/4: Government ID issuer checked DOB once and signs credential (real ECDSA signature), then Age 18+ proof — date of birth stays sealed…");
+    const demoCred = await obtainCredential(sampleProfile, "age18", "govt");
     const demoChallenge = rotateChallenge(); setChallengeInput(demoChallenge);
-    const { text } = await issueProofFor(sampleProfile, "age18", 2, [], demoChallenge);
+    const { text } = await issueProofFor(sampleProfile, "age18", 2, [], demoChallenge, demoCred);
     setProofText(text); setVerifyInput(text);
     setDemoStep(3); setMsg("Demo Step 3/4: Verifier checks proof…");
     const freshIssued: Issued[] = JSON.parse(localStorage.getItem("sealed_issued") || "[]");
@@ -279,7 +366,7 @@ export default function Page() {
     setSecondCheck(again); recordVerification(again);
     setDemoStep(4);
     addAudit("Demo proof verified", r.status, a);
-    setMsg("✅ Demo complete: Verifier saw Age 18+ = YES, DOB never shared. Sharing test: same proof verified again → " + again.status + ". A friend cannot reuse your Yes.");
+    setMsg("✅ Demo complete: Issuer-verified ✓ (signed by Government ID issuer, signature VALID). Verifier saw Age 18+ = YES, DOB never shared. Self-typing age 18 would only be self-claimed. Sharing test: same proof verified again → " + again.status + ". A friend cannot reuse your Yes.");
     setChallengeInput("");
     setTab("demo");
   }
@@ -287,8 +374,10 @@ export default function Page() {
   async function runScenario(sc: typeof SCENARIOS[number]) {
     setScenarioTitle(sc.title); setClaimId(sc.id); setTab("demo");
     await createVaultWith(sampleProfile, "demo1234"); setPassword("demo1234");
+    const scIss = issuerForClaim(sc.id);
+    const scCred = scIss ? await obtainCredential(sampleProfile, sc.id, scIss) : null;
     const scChallenge = rotateChallenge(); setChallengeInput(scChallenge);
-    const { text } = await issueProofFor(sampleProfile, sc.id, (sc.id === "age18" || sc.id === "student" || sc.id === "bank") ? 2 : 10, [], scChallenge);
+    const { text } = await issueProofFor(sampleProfile, sc.id, (sc.id === "age18" || sc.id === "student" || sc.id === "bank") ? 2 : 10, [], scChallenge, scCred);
     setProofText(text); setVerifyInput(text);
     const fresh: Issued[] = JSON.parse(localStorage.getItem("sealed_issued") || "[]");
     const r = await verifyProofText(text, fresh);
@@ -297,11 +386,16 @@ export default function Page() {
     setSecondCheck(again2); recordVerification(again2); setDemoStep(4);
     addAudit("Scenario demo", sc.title + " → " + r.status);
     setChallengeInput("");
-    setMsg("✅ " + sc.title + ": verifier saw only YES/NO. Hidden: " + sc.hides + ". One-time + challenge-bound: sharing this Yes to a friend → " + again2.status + ".");
+    setMsg("✅ " + sc.title + ": " + (scCred ? "Issuer-verified ✓ signed by " + scCred.issuerLabel + ", signature VALID. " : "Self-claimed (not verified) — family/medicine demo. ") + "Verifier saw only YES/NO. Hidden: " + sc.hides + ". One-time + challenge-bound: sharing this Yes to a friend → " + again2.status + ".");
   }
   const fieldsNotShared = issued.length * 7;
   const validCount = verifications.filter((v) => v.status.startsWith("VALID")).length;
   const claim = CLAIMS.find((c) => c.id === claimId)!;
+  const trustBadge = (r: any) => !r?.payload ? null : r.payload.trust === "issuer" && r.payload.credential ? (
+    <p><span className="pill" style={{ background: r.sigValid ? "#d1fae5" : "#fee2e2", color: r.sigValid ? "#065f46" : "#7a271a" }}>{r.sigValid ? "🏛️ Issuer-verified ✓ signed by " + r.payload.credential.issuerLabel + " — signature VALID" : "🏛️ Issuer signature INVALID — do not accept"}</span><br /><span className="small">ECDSA P-256 signature checked with issuer public key (fingerprint {r.payload.credential.keyFingerprint}). {r.payload.credential.issuerLabel} checked the document once; raw document was not shown again. Demo issuer — real life verifier trusts a known issuer key registry / DigiLocker.</span></p>
+  ) : (
+    <p><span className="pill" style={{ background: "#fef3c7", color: "#7a3a00" }}>⚠️ Self-claimed (not verified)</span><br /><span className="small">This person typed this data themselves — anyone can type age 18. Verifier can reject self-claimed proofs and ask for issuer-verified instead.</span></p>
+  );
 
   return (
     <main className="wrap">
@@ -317,21 +411,22 @@ export default function Page() {
           <div className="stat"><b>AES-GCM</b><span>real encryption in browser</span></div>
           <div className="stat"><b>0 raw data</b><span>shared in a proof</span></div>
           <div className="stat"><b>Yes / No</b><span>only what verifier sees</span></div>
+          <div className="stat"><b>Issuer-verified ✓</b><span>Bank / College / Govt signs once — not self-typed</span></div>
           <div className="stat"><b>One-time</b><span>proof cannot be shared to a friend</span></div>
         </div>
         <div className="steps3">
-          <div className="step"><span>1</span><b>🔐 Lock data in your vault</b><p>Encrypted on your device. No server copy.</p></div>
+          <div className="step"><span>1</span><b>🏛️ Issuer checks document once &amp; signs</b><p>Bank / College / Government checks Aadhaar, salary slip or student ID once and signs a credential. Typing age 18 yourself is only self-claimed — verifier can reject it.</p></div>
           <div className="step"><span>2</span><b>🔢 Enter verifier challenge code</b><p>Verifier shows 4 digits. Your proof is made only for them, only now.</p></div>
           <div className="step"><span>3</span><b>✅ Verifier scans once</b><p>VALID once. Second scan: ALREADY USED. Sharing fails.</p></div>
         </div>
         <button className="btn green" onClick={runDemo}>▶ {t.demo} — one tap</button>
-        <p className="small">Honest prototype: hash-commitment selective disclosure with real Web Crypto. Not a full ZK-SNARK yet — roadmap below. No fake claims.</p>
+        <p className="small">Honest prototype: hash-commitment selective disclosure + real ECDSA P-256 issuer signatures with Web Crypto. Demo issuers simulate the document check; real life uses DigiLocker / trusted issuer key registry. Not a full ZK-SNARK yet. No fake claims.</p>
       </section>
 
       {msg && <div className="card"><b>{msg}</b></div>}
 
       <nav className="tabs">
-        {[["demo", "▶ " + t.demo], ["vault", "🔐 " + t.vault], ["create", "🧾 " + t.create], ["verify", "✅ " + t.verify], ["consent", "🛡️ Consent & Audit"], ["anon", "🕵️ Anonymous Report"], ["why", "📊 Why Sealed"], ["threat", "🎯 Threat Model"], ["business", "💼 Business & Roadmap"]].map(([id, label]) => (
+        {[["demo", "▶ " + t.demo], ["vault", "🔐 " + t.vault], ["issuer", "🏛️ Issuer Verify"], ["create", "🧾 " + t.create], ["verify", "✅ " + t.verify], ["consent", "🛡️ Consent & Audit"], ["anon", "🕵️ Anonymous Report"], ["why", "📊 Why Sealed"], ["threat", "🎯 Threat Model"], ["business", "💼 Business & Roadmap"]].map(([id, label]) => (
           <button key={id} className={"tab" + (tab === id ? " on" : "")} onClick={() => setTab(id)}>{label}</button>
         ))}
       </nav>
@@ -342,8 +437,8 @@ export default function Page() {
           <p className="note">Problem: Every KYC / age / income check forces people to share full documents. Companies store copies, leaks happen, data is over-shared forever.</p>
           <ol className="note">
             <li><b>Step 1:</b> Sample person data is encrypted into a vault (AES-GCM). {demoStep >= 1 ? "✅" : ""}</li>
-            <li><b>Step 2:</b> Verifier shows a 4-digit challenge code. Issue Age 18+ proof with that code, valid 2 minutes, one-time only. DOB is NOT in the proof. {demoStep >= 2 ? "✅" : ""}</li>
-            <li><b>Step 3:</b> Verifier checks proof → VALID, Yes, expiry. {demoStep >= 3 ? "✅" : ""}</li>
+            <li><b>Step 2:</b> <b>Government ID issuer checked DOB once and signed</b> the credential (real ECDSA signature). Anyone typing age 18 themselves is only <b>self-claimed (not verified)</b>. Verifier shows a 4-digit challenge code; issue Age 18+ proof with that code, valid 2 minutes, one-time only. DOB is NOT in the proof. {demoStep >= 2 ? "✅" : ""}</li>
+            <li><b>Step 3:</b> Verifier checks proof → VALID, <b>Issuer-verified ✓ signature VALID</b>, Yes, expiry. {demoStep >= 3 ? "✅" : ""}</li>
             <li><b>Step 4:</b> Sharing test: verify same proof again → <b>ALREADY USED</b>. A friend cannot reuse your Yes. Raw data never revealed. {demoStep >= 4 ? "✅" : ""}</li>
           </ol>
           <button className="btn green" onClick={runDemo}>▶ Run full demo now</button>
@@ -354,7 +449,7 @@ export default function Page() {
             <button className="btn ghost" onClick={() => setTab("create")}>Go to Create Proof tab → enter verifier code there</button>
           </div>
           {proofText && <><h3>Proof created in demo (share this, not the document)</h3><div className="mono">{proofText}</div><button className="btn ghost" onClick={() => copyText(proofText)}>Copy proof</button></>}
-          {verifyResult?.payload && <div className={verifyResult.status.startsWith("VALID") ? "ok" : "bad"} style={{ marginTop: 14 }}><div className="big">{verifyResult.status}</div><p>{verifyResult.payload.claimLabel}: <b>{verifyResult.payload.result ? "YES" : "NO"}</b> · Expires {new Date(verifyResult.payload.expiry).toLocaleString()}</p><p>Not revealed: exact date of birth, name, income, city, health note.</p><p>Holder: <b>{verifyResult.payload.holderHint || "-"}</b> · Challenge: <b>{verifyResult.payload.challenge || "-"}</b> · One-time: <b>YES</b>{lastProof && <> · Expires in <b>{countdown}</b></>}</p></div>}
+          {verifyResult?.payload && <div className={verifyResult.status.startsWith("VALID") ? "ok" : "bad"} style={{ marginTop: 14 }}><div className="big">{verifyResult.status}</div><p>{verifyResult.payload.claimLabel}: <b>{verifyResult.payload.result ? "YES" : "NO"}</b> · Expires {new Date(verifyResult.payload.expiry).toLocaleString()}</p>{trustBadge(verifyResult)}<p>Not revealed: exact date of birth, name, income, city, health note.</p><p>Holder: <b>{verifyResult.payload.holderHint || "-"}</b> · Challenge: <b>{verifyResult.payload.challenge || "-"}</b> · One-time: <b>YES</b>{lastProof && <> · Expires in <b>{countdown}</b></>}</p></div>}
           {secondCheck && <div className="warn" style={{ marginTop: 14 }}><div className="big">Sharing test: {secondCheck.status}</div><p>Same Yes proof shown again — by you or shared to a friend — does not work a second time.</p></div>}
           {cipherPreview && <><h3>What a server / company would see (ciphertext only)</h3><div className="mono">{cipherPreview.slice(0, 420)}…</div></>}
           <h3>Real-world scenarios — one tap each (including 🏦 Bank)</h3>
@@ -389,6 +484,7 @@ export default function Page() {
                 <div className="stat"><b>PBKDF2</b><span>120,000 iterations · SHA-256 · password → key</span></div>
                 <div className="stat"><b>AES-GCM 256</b><span>authenticated encryption of vault</span></div>
                 <div className="stat"><b>SHA-256</b><span>hash commitment binds claim, hides raw value</span></div>
+                <div className="stat"><b>ECDSA P-256</b><span>{lastProof.trust === "issuer" && lastProof.credential ? "issuer signature by " + lastProof.credential.issuerLabel + " · key " + lastProof.credential.keyFingerprint : "self-claimed — no issuer signature"}</span></div>
                 <div className="stat"><b>{new Date(lastProof.expiry).toLocaleTimeString()}</b><span>proof expiry — then it dies</span></div>
               </div>
               <p className="small">Nonce: <span className="mono" style={{ display: "block" }}>{lastProof.nonce}</span></p>
@@ -439,6 +535,36 @@ export default function Page() {
         </section>
       )}
 
+      {tab === "issuer" && (
+        <section className="card">
+          <h2>🏛️ Issuer Verification — who checked your data?</h2>
+          <div className="warn"><b>The trust problem, honestly:</b> anyone can come to this website, type age 18 themselves, and make a proof. That is <b>Self-claimed (not verified)</b> — a verifier should not trust it for age, income or student checks.</div>
+          <p className="note" style={{ marginTop: 14 }}><b>Solution:</b> Bank / College / Government issuer checks your document <b>once</b> — Aadhaar / passport, salary slip, student ID — and <b>signs</b> a credential with a real ECDSA P-256 signature. After that, you prove the fact again and again <b>without showing the document again</b>. Verifier checks the signature with the issuer public key: tampering the claim breaks the signature → <b>INVALID — ISSUER SIGNATURE FAILED</b>.</p>
+          <div className="grid">
+            {ISSUERS.map((i) => (
+              <div className="scenario" key={i.id}><div className="big">{i.icon}</div><b>{i.label}</b><p className="small">{i.checks}<br />Signs: {i.claims.map((c) => CLAIMS.find((x) => x.id === c)?.label).join(" · ")}</p></div>
+            ))}
+          </div>
+          <label>Issuer (who checked the document?)</label>
+          <select value={issuerPick} onChange={(e) => { const v = e.target.value as IssuerId; setIssuerPick(v); setIssuerClaim(ISSUERS.find((i) => i.id === v)!.claims[0]); }}>
+            {ISSUERS.map((i) => <option key={i.id} value={i.id}>{i.icon} {i.label}</option>)}
+          </select>
+          <label>Claim to sign</label>
+          <select value={issuerClaim} onChange={(e) => setIssuerClaim(e.target.value)}>
+            {ISSUERS.find((i) => i.id === issuerPick)!.claims.map((c) => <option key={c} value={c}>{CLAIMS.find((x) => x.id === c)?.label}</option>)}
+          </select>
+          <p className="note">{profile ? "Vault unlocked as " + profile.name + ". Demo document check is simulated; the ECDSA signature is real. Private key stays issuer-side and is never in your proof." : "Unlock your vault first (or run Judge Demo — it gets a Government issuer signature automatically)."}</p>
+          <button className="btn green" onClick={issuerSignNow}>🏛️ Issuer checks document once &amp; signs</button>
+          <button className="btn ghost" onClick={() => setTab("create")}>Go to Create Proof →</button>
+          <h3>Your signed credentials ({credentials.length})</h3>
+          {credentials.length === 0 && <p className="note">No issuer-signed credential yet. Proofs you make now will be labeled Self-claimed (not verified).</p>}
+          {credentials.map((c, idx) => (
+            <div className="row" key={idx}><div><span className="pill" style={{ background: "#d1fae5", color: "#065f46" }}>Issuer-verified ✓ {c.issuerLabel}</span><b>{c.claimLabel}: {c.result ? "YES" : "NO"}</b><div className="small">ECDSA P-256 · issuer key fingerprint {c.keyFingerprint} · signed {new Date(c.issuedAt).toLocaleString()} · credential valid till {new Date(c.credExpiry).toLocaleDateString()}<br />Signature: {c.signature.slice(0, 44)}…</div></div></div>
+          ))}
+          <p className="small"><b>Honest demo limit:</b> demo issuer keys are generated in this browser to simulate Bank / College / Government. A signature proves “signed by that key”; in real life the verifier must check the key belongs to a trusted issuer — DigiLocker / government DID issuer / bank key registry. That integration is the roadmap, we do not fake it.</p>
+        </section>
+      )}
+
       {tab === "create" && (
         <section className="card">
           <h2>🧾 Create Proof</h2>
@@ -451,6 +577,12 @@ export default function Page() {
           </div>
           <p className="note">STEP 2 — Pick one fact. Proof contains only claim result (Yes/No), expiry, random nonce, and SHA-256 hash commitment. Raw value stays in your vault. <b>🏦 Bank claim</b> proves Income above ₹50,000/month AND Age 18+ together — no salary slip, no account number, no DOB.</p>
           <div className="warn"><b>Anti-sharing flow:</b> 1) Verifier opens Verify tab and shows their 4-digit code. 2) You enter that code in the big box above. 3) You create proof. 4) Verifier scans — VALID once. An old Yes shared to a friend has the wrong code and is already used, so it fails.</div>
+          <label>Trust level — who checked this data?</label>
+          <div className="grid">
+            <button type="button" className="scenario" style={{ textAlign: "left", border: trustMode === "issuer" ? "3px solid #12805c" : undefined }} onClick={() => setTrustMode("issuer")}><b>🏛️ Issuer-verified ✓ (recommended)</b><p className="small">Bank / College / Government checked document once and signed. Verifier sees signature VALID. {credentialFor(claimId) ? "Signed credential ready: " + credentialFor(claimId)!.issuerLabel + " ✓" : "No signature yet for this claim — get it in Issuer tab."}</p></button>
+            <button type="button" className="scenario" style={{ textAlign: "left", border: trustMode === "self" ? "3px solid #b54708" : undefined }} onClick={() => setTrustMode("self")}><b>⚠️ Self-claimed (not verified)</b><p className="small">You typed this yourself. Anyone can type age 18. Verifier can reject this. Use only for family / medicine type facts.</p></button>
+          </div>
+          {trustMode === "issuer" && !credentialFor(claimId) && <div className="warn" style={{ marginTop: 12 }}><b>No issuer signature for this claim yet.</b> Tap Create proof and we take you to Issuer tab, or <button className="btn ghost" onClick={() => { const iss = issuerForClaim(claimId); if (iss) { setIssuerPick(iss); setIssuerClaim(claimId); } setTab("issuer"); }}>🏛️ Get issuer signature first</button></div>}
           <label>Claim</label>
           <select value={claimId} onChange={(e) => { setClaimId(e.target.value); if (e.target.value === "age18" || e.target.value === "student" || e.target.value === "bank") setExpiryMin(2); }}>{CLAIMS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
           <label>Expiry (age / student / bank default: 2 minutes)</label>
@@ -466,7 +598,7 @@ export default function Page() {
         <section className="card">
           <h2>✅ Verify Proof</h2>
           <div className="qrbox"><p className="note" style={{ margin: 0 }}><b>🔢 Verifier code — tell user to enter this</b></p><p className="note" style={{ margin: "6px 0 0" }}>Shop / bank verifier: show these 4 digits to the person. They type it in <b>Create Proof tab → big box at top: “Enter verifier&apos;s 4-digit code”</b>, then create proof.</p><div style={{ fontSize: 64, fontWeight: 900, letterSpacing: 12 }}>{verifierChallenge || "----"}</div><button className="btn ghost" onClick={() => { rotateChallenge(); setMsg("New verifier challenge code generated. Old proofs will now fail with WRONG CHALLENGE."); }}>↻ New code</button><p className="small">Code changes automatically after every VALID proof, so an old Yes cannot be reused for the next person.</p></div>
-          <p className="note">Verifier pastes / scans proof. They see only claim, Yes/No, holder hint, expiry and hash. One-time: second scan → ALREADY USED. Wrong challenge → INVALID. Tamper test: change one character → INVALID.</p>
+          <p className="note">Verifier pastes / scans proof. They see only claim, Yes/No, holder hint, expiry and hash — plus trust level: <b>Issuer-verified ✓ signed by Bank/College/Govt</b> with signature check, or <b>Self-claimed (not verified)</b> which they can reject. One-time: second scan → ALREADY USED. Wrong challenge → INVALID. Tamper test: change one character → INVALID.</p>
           <label>Proof code</label>
           <textarea value={verifyInput} onChange={(e) => { setVerifyInput(e.target.value); setVerifyResult(null); }} placeholder="SEALED1...." />
           <button className="btn green" onClick={verify}>Verify proof</button>
@@ -475,6 +607,7 @@ export default function Page() {
               <div className="big">{verifyResult.status}</div>
               <p><b>{verifyResult.payload.claimLabel}: {verifyResult.payload.result ? "YES" : "NO"}</b></p>
               <p>Expires: {new Date(verifyResult.payload.expiry).toLocaleString()} {lastProof?.id === verifyResult.payload.id && <>(in <b>{countdown}</b>)</>}<br />Holder hint: <b>{verifyResult.payload.holderHint || "-"}</b> — ask the person to unlock their vault live on their own phone to show it is theirs.<br />Verifier challenge in proof: <b>{verifyResult.payload.challenge || "none — old proof"}</b> · One-time: <b>{verifyResult.payload.oneTime ? "YES" : "NO"}</b><br />Proof ID: {verifyResult.payload.id}<br />Hash commitment: <span className="mono" style={{ display: "block" }}>{verifyResult.payload.commitment}</span></p>
+              {trustBadge(verifyResult)}
               <p><b>Raw data NOT revealed:</b> exact date of birth, exact income, full address/city, college details, health note, password, vault contents.</p>
             </div>
           ) : <div className="bad" style={{ marginTop: 16 }}><div className="big">{verifyResult.status}</div></div>)}
@@ -514,6 +647,7 @@ export default function Page() {
               <tr><td>Copies stored by company</td><td>Yes, forever</td><td><b>None — proof only, with expiry</b></td></tr>
               <tr><td>Leak risk</td><td>Full identity in every leak</td><td><b>Hash + Yes/No, useless to attackers</b></td></tr>
               <tr><td>Revoke access</td><td>Impossible</td><td><b>Revoke / expire anytime</b></td></tr>
+              <tr><td>Who checked the data?</td><td>Every company re-checks + stores copy</td><td><b>Issuer checks once &amp; signs; self-typed = labeled not verified</b></td></tr>
               <tr><td>Data owner</td><td>Company database</td><td><b>You, on your device</b></td></tr>
             </tbody>
           </table></div>
@@ -529,8 +663,8 @@ export default function Page() {
             <div><h3>Why verifiers want it</h3><ul><li>No document storage = no leak liability</li><li>Faster check: scan QR, VALID in seconds</li><li>Compliance-friendly: collect less data by design</li></ul></div>
           </div>
           <h3>Roadmap</h3>
-          <div className="row"><div><b>Now — Hackathon prototype</b><div className="small">AES-GCM vault, hash-commitment proofs, QR/share link, revoke, audit</div></div><span className="pill">LIVE</span></div>
-          <div className="row"><div><b>Next 3 months</b><div className="small">True ZK range proofs (age/income), W3C Verifiable Credentials + DIDs, issuer-signed claims</div></div><span className="pill">ZK + DID</span></div>
+          <div className="row"><div><b>Now — Hackathon prototype</b><div className="small">AES-GCM vault, hash-commitment proofs, ECDSA issuer-signed credentials (demo issuers), QR/share link, revoke, audit</div></div><span className="pill">LIVE</span></div>
+          <div className="row"><div><b>Next 3 months</b><div className="small">DigiLocker / real Bank-College-Government issuer integration, true ZK range proofs (age/income), W3C Verifiable Credentials + DIDs</div></div><span className="pill">ZK + DID</span></div>
           <div className="row"><div><b>Next 6 months</b><div className="small">On-chain revocation registry, verifier SDK, pilot with shops / rental platforms in India & Thailand</div></div><span className="pill">PILOT</span></div>
           <p className="note">Honest today, credible tomorrow: real encryption now, ZK next — no fake claims.</p>
         </section>
@@ -544,7 +678,7 @@ export default function Page() {
           {issued.length === 0 && <p className="note">No proofs yet. Create one or run demo.</p>}
           {issued.map((i) => (
             <div className="row" key={i.id}>
-              <div><span className="pill">{i.revoked ? "REVOKED" : i.used ? "USED" : Date.now() > i.expiry ? "EXPIRED" : "ACTIVE"}</span><b>{i.claimLabel}: {i.result ? "YES" : "NO"}</b><div className="small">ID {i.id.slice(0, 10)} · Expires {new Date(i.expiry).toLocaleString()}</div></div>
+              <div><span className="pill">{i.revoked ? "REVOKED" : i.used ? "USED" : Date.now() > i.expiry ? "EXPIRED" : "ACTIVE"}</span><span className="pill" style={i.trust === "issuer" ? { background: "#d1fae5", color: "#065f46" } : { background: "#fef3c7", color: "#7a3a00" }}>{i.trust === "issuer" && i.credential ? "Issuer-verified ✓ " + i.credential.issuerLabel : "Self-claimed (not verified)"}</span><b>{i.claimLabel}: {i.result ? "YES" : "NO"}</b><div className="small">ID {i.id.slice(0, 10)} · Expires {new Date(i.expiry).toLocaleString()}</div></div>
               {!i.revoked && <button className="btn red" onClick={() => revoke(i.id)}>Revoke</button>}
             </div>
           ))}
@@ -570,9 +704,9 @@ export default function Page() {
         <section className="card">
           <h2>🎯 Threat Model — honest scope</h2>
           <div className="grid">
-            <div><h3>We protect from</h3><ul><li>Companies over-collecting KYC documents</li><li>Data leaks of stored document copies</li><li>Over-sharing: age check revealing full DOB + address</li><li>Proofs living forever — expiry + revoke</li><li><b>Sharing a Yes to a friend</b> — one-time use (second scan: ALREADY USED) + verifier 4-digit challenge (old Yes: WRONG CHALLENGE) + 2-minute expiry for age/student/bank</li></ul></div>
+            <div><h3>We protect from</h3><ul><li>Companies over-collecting KYC documents</li><li>Data leaks of stored document copies</li><li>Over-sharing: age check revealing full DOB + address</li><li>Proofs living forever — expiry + revoke</li><li><b>Fake self-claimed age/income</b> — anyone typing age 18 gets only “Self-claimed (not verified)”; trusted proofs need Bank/College/Government issuer signature (ECDSA P-256), tampering claim breaks signature</li><li><b>Sharing a Yes to a friend</b> — one-time use (second scan: ALREADY USED) + verifier 4-digit challenge (old Yes: WRONG CHALLENGE) + 2-minute expiry for age/student/bank</li></ul></div>
             <div><h3>How it works</h3><ul><li>PBKDF2 password → AES-GCM vault on device</li><li>SHA-256 hash commitment + nonce per proof</li><li>Verifier sees Yes/No, expiry, hash only</li><li>Tampering breaks proof hash → INVALID</li></ul></div>
-            <div><h3>What we do NOT claim</h3><ul><li>Not a full ZK-SNARK yet</li><li>Issuer trust / government ID verification is roadmap</li><li>Revocation registry is local in prototype</li><li>Full identity binding is roadmap: DID + biometric / issuer-signed credentials. Today: masked holder hint (first letter + device hash) + ask holder to unlock vault live</li><li>Roadmap: ZK proofs, DID credentials, on-chain revocation</li></ul></div>
+            <div><h3>What we do NOT claim</h3><ul><li>Not a full ZK-SNARK yet</li><li>Demo issuers simulate document check in-browser; real DigiLocker / government DID / bank key-registry integration is roadmap — verifier must trust the issuer key, not just any signature</li><li>Revocation registry is local in prototype</li><li>Full identity binding is roadmap: DID + biometric / issuer-signed credentials. Today: masked holder hint (first letter + device hash) + ask holder to unlock vault live</li><li>Roadmap: DigiLocker / real issuer integration, ZK proofs, DID credentials, on-chain revocation</li></ul></div>
           </div>
           <p className="note"><b>Why now:</b> AI + digital KYC means more copies of identity data everywhere. Sealed flips it: data stays with the person, only proofs travel.</p>
         </section>
