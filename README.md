@@ -24,3 +24,6 @@ npm install
 npm run dev
 ```
 Open http://localhost:3000
+
+## One-Time Sealed Message (/message)
+Send a message that opens once: sender types a message, it is encrypted in the browser with AES-GCM (Web Crypto). Two modes: (1) key-in-link — a random one-time key travels in the link fragment (#...), which browsers never send to servers; receiver just opens the link. (2) access-key — sender sets an access key (PBKDF2 120k), key is NOT in the link, receiver must type it to decrypt; send link and key separately. Expiry 10 min / 1 h / 24 h, QR + copy link, burn-after-reading in the receiver's browser (message ID marked used; honest limit: copying the link before opening or screenshotting cannot be stopped by any website). Server never sees message or key; no server copy.

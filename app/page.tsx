@@ -9,6 +9,7 @@ export default function Page() {
           <a className="on" href="#vault">Health Vault</a>
           <a href="#share">Share</a>
           <a href="#research">Research</a><a href="#audit">Audit</a>
+          <a href="/message">✉️ One-Time Message</a>
           <a href="#storage">Where is data stored?</a>
         </nav>
       </div>
@@ -35,6 +36,12 @@ export default function Page() {
 
       <HealthModule />
 
+      <section className="card" id="message">
+        <h2>✉️ One-Time Sealed Message</h2>
+        <p className="note">Same lock, for any secret: type a message, it is <b>encrypted with a one-time key</b>, and the other person <b>decrypts it with that key</b> — once, then it burns. Two ways: key inside the link (easy), or your own <b>access key</b> sent separately (safer). Expiry 10 minutes / 1 hour / 24 hours. The server never sees the message or the key.</p>
+        <a className="btn" href="/message">✉️ Send a one-time sealed message</a>
+      </section>
+
       <section className="card" id="storage">
         <h2>💾 Where is data stored?</h2>
         <div className="grid">
@@ -47,7 +54,7 @@ export default function Page() {
       </section>
 
       <footer className="footnav">
-        <a href="#vault">Health Vault</a><a href="#share">Share</a><a href="#research">Research</a><a href="#audit">Audit</a><a href="#storage">Where is data stored?</a>
+        <a href="#vault">Health Vault</a><a href="#share">Share</a><a href="#research">Research</a><a href="#audit">Audit</a><a href="/message">✉️ One-Time Message</a><a href="#storage">Where is data stored?</a>
       </footer>
       <p className="small" style={{ textAlign: "center" }}>Sealed Health · ETHChiangmai &amp; Longevity Hackathon 2026 · Privacy &amp; Data Sovereignty · Demo data is clearly labeled</p>
     </main>

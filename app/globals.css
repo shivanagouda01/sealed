@@ -121,3 +121,8 @@ button:focus-visible,a:focus-visible{outline:3px solid #a5b4fc;outline-offset:2p
 .fraud{background:#fff;border:1.5px solid #e2e0f0;border-radius:16px;padding:16px;line-height:1.5}
 .fraud b{font-size:17px}.fraud p{margin:8px 0 0;color:#45405e}
 .fraud .shield{color:#065f46;font-weight:800}
+
+/* One-Time Sealed Message mode cards */
+.modecard{text-align:left;cursor:pointer;font:inherit;width:100%}
+.modecard b{font-size:17px}
+.modeon{border:2px solid #4f46e5;background:#eef2ff;box-shadow:0 6px 16px rgba(79,70,229,.16)}
