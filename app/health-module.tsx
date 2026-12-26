@@ -42,24 +42,32 @@ function bucket(f: FieldId, v: number) {
 
 export default function HealthModule() {
   const [password, setPassword] = useState("");
-  const [days, setDays] = useState<Day[] | null>(null);
+  const [daysState, setDays] = useState<Day[] | null>(null);
   const [key, setKey] = useState<CryptoKey | null>(null);
   const [salt, setSalt] = useState("");
   const [cipher, setCipher] = useState("");
   const [exists, setExists] = useState(false);
   const [msg, setMsg] = useState("");
   const [form, setForm] = useState<Day>({ date: "2026-12-26", sleep: 7.3, steps: 8600, hrv: 55, glucose: 99, weight: 67.7 });
-  const [recipient, setRecipient] = useState("Doctor");
-  const [fields, setFields] = useState<FieldId[]>(["sleep", "steps"]);
+  const [recipientState, setRecipient] = useState("Doctor");
+  const [fieldsState, setFields] = useState<FieldId[]>(["sleep", "steps"]);
   const [expiryH, setExpiryH] = useState(24);
   const [shares, setShares] = useState<Share[]>([]);
   const [qr, setQr] = useState("");
   const [lastShare, setLastShare] = useState<Share | null>(null);
+  const [audit, setAudit] = useState<{ at: number; event: string }[]>([]);
+  function logAudit(event: string) {
+    try {
+      const next = [{ at: Date.now(), event }, ...JSON.parse(localStorage.getItem("sealed_health_audit") || "[]")].slice(0, 50);
+      localStorage.setItem("sealed_health_audit", JSON.stringify(next)); setAudit(next);
+    } catch {}
+  }
   useEffect(() => {
     try {
       const v = localStorage.getItem("sealed_health_vault");
       if (v) { setExists(true); setCipher(JSON.parse(v).ct || ""); }
       setShares(JSON.parse(localStorage.getItem("sealed_health_shares") || "[]"));
+      setAudit(JSON.parse(localStorage.getItem("sealed_health_audit") || "[]"));
     } catch {}
   }, []);
   async function store(data: Day[], pw: string, existingSalt?: string) {
@@ -72,7 +80,7 @@ export default function HealthModule() {
   async function createSample() {
     if (password.length < 4) { setMsg("Set a health vault password (at least 4 characters). Demo: demo1234"); return; }
     await store(SAMPLE, password);
-    setMsg("✅ Sample Longevity Month health data encrypted with AES-GCM on this device. Only ciphertext is stored.");
+    logAudit("Health vault created with labeled sample data, encrypted on device"); setMsg("✅ Sample Longevity Month health data encrypted with AES-GCM on this device. Only ciphertext is stored.");
   }
   async function unlock() {
     try {
@@ -81,19 +89,22 @@ export default function HealthModule() {
       const k = await deriveKey(password, unb64(v.salt));
       const data = JSON.parse(await decrypt(k, v.iv, v.ct)) as Day[];
       setKey(k); setSalt(v.salt); setCipher(v.ct); setDays(data);
-      setMsg("✅ Health vault unlocked. Raw data is shown only to you, on this device.");
+      logAudit("Health vault unlocked on device"); setMsg("✅ Health vault unlocked. Raw data is shown only to you, on this device.");
     } catch { setMsg("❌ Wrong password. AES-GCM decryption failed — health data stays sealed."); }
   }
-  function lock() { setDays(null); setKey(null); setPassword(""); setLastShare(null); setQr(""); setMsg("🔒 Health vault locked. Sleep, steps, HRV, glucose and weight removed from screen."); }
+  function lock() { logAudit("Health vault locked"); setDays(null); setKey(null); setPassword(""); setLastShare(null); setQr(""); setMsg("🔒 Health vault locked. Sleep, steps, HRV, glucose and weight removed from screen."); }
   async function saveDay() {
-    if (!days || !key) return;
-    const next = [...days.filter((d) => d.date !== form.date), form].sort((a, b) => a.date.localeCompare(b.date));
+    if (!daysState || !key) return;
+    const next = [...daysState.filter((d) => d.date !== form.date), form].sort((a, b) => a.date.localeCompare(b.date));
     const enc = await encrypt(key, JSON.stringify(next));
     localStorage.setItem("sealed_health_vault", JSON.stringify({ salt, iv: enc.iv, ct: enc.ct }));
     setCipher(enc.ct); setDays(next); setMsg("✅ Day saved and re-encrypted. No server copy.");
   }
   function toggleField(f: FieldId) { setFields((p) => p.includes(f) ? p.filter((x) => x !== f) : [...p, f]); }
-  async function createShare() {
+  async function createShare(daysOverride?: Day[], recipientOverride?: string, fieldsOverride?: FieldId[]) {
+    const days = daysOverride || daysState;
+    const recipient = recipientOverride || recipientState;
+    const fields = fieldsOverride !== undefined ? fieldsOverride : fieldsState;
     if (!days?.length) { setMsg("Unlock health vault first."); return; }
     const latest = days[days.length - 1];
     const claims = [
@@ -104,25 +115,67 @@ export default function HealthModule() {
     ];
     const permittedRaw: Record<string, number> = {};
     fields.forEach((f) => { permittedRaw[f + "_latest"] = latest[f]; permittedRaw[f + "_7day_avg"] = Math.round(avg(days, f) * 10) / 10; });
-    const hidden = FIELDS.filter((f) => !fields.includes(f.id)).map((f) => f.label);
+    const hidden = FIELDS.filter((f) => !fieldsState.includes(f.id)).map((f) => f.label);
     const base = { id: Array.from(crypto.getRandomValues(new Uint8Array(6))).map((x) => x.toString(16).padStart(2, "0")).join(""), recipient, fields, claims, permittedRaw, hidden, createdAt: Date.now(), expiry: Date.now() + expiryH * 3600000, revoked: false };
     const share: Share = { ...base, hash: await sha(JSON.stringify(base)) };
     const next = [share, ...shares];
     setShares(next); localStorage.setItem("sealed_health_shares", JSON.stringify(next)); setLastShare(share);
     const card = "SEALED HEALTH SHARE\nFor: " + recipient + "\nExpires: " + new Date(share.expiry).toLocaleString() + "\nClaims: " + claims.map((c) => c.label + " = " + (c.result ? "YES" : "NO")).join("; ") + "\nPermitted raw fields only: " + (fields.join(", ") || "none") + " " + JSON.stringify(permittedRaw) + "\nHidden: " + (hidden.join(", ") || "none") + "\nHash: " + share.hash;
     try { setQr(await QRCode.toDataURL(card, { width: 260, margin: 2 })); } catch { setQr(""); }
-    setMsg("✅ Permission share created for " + recipient + ". They see Yes/No claims" + (fields.length ? " + only permitted fields: " + fields.join(", ") : " only — no raw fields") + ". Hidden: " + (hidden.join(", ") || "none") + ".");
+    logAudit("Permission share created for " + recipient + " (claims" + (fields.length ? " + permitted: " + fields.join(", ") : " only") + ", expires " + new Date(share.expiry).toLocaleString() + ")"); setMsg("✅ Permission share created for " + recipient + ". They see Yes/No claims" + (fields.length ? " + only permitted fields: " + fields.join(", ") : " only — no raw fields") + ". Hidden: " + (hidden.join(", ") || "none") + ".");
   }
-  function revoke(id: string) { const next = shares.map((s) => s.id === id ? { ...s, revoked: true } : s); setShares(next); localStorage.setItem("sealed_health_shares", JSON.stringify(next)); if (lastShare?.id === id) setLastShare({ ...lastShare, revoked: true }); setMsg("🚫 Health share revoked. Recipient permission is cancelled on this device registry."); }
+
+
+  function downloadSampleCsv() {
+    const csv = "date,sleep,steps,hrv,glucose,weight\n" + SAMPLE.map((d) => [d.date, d.sleep, d.steps, d.hrv, d.glucose, d.weight].join(",")).join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    a.download = "sealed-health-sample.csv"; a.click(); URL.revokeObjectURL(a.href);
+  }
+  async function importCsv(file: File) {
+    if (!key) { setMsg("Unlock health vault first, then import CSV."); return; }
+    try {
+      const text = await file.text();
+      const lines = text.trim().split(/\r?\n/);
+      const header = lines[0].toLowerCase().split(",").map((x) => x.trim());
+      const need = ["date", "sleep", "steps", "hrv", "glucose", "weight"];
+      if (!need.every((n) => header.includes(n))) { setMsg("❌ CSV must have header: date,sleep,steps,hrv,glucose,weight"); return; }
+      const idx = Object.fromEntries(need.map((n) => [n, header.indexOf(n)]));
+      const imported: Day[] = [];
+      for (const line of lines.slice(1)) {
+        if (!line.trim()) continue;
+        const c = line.split(",").map((x) => x.trim());
+        const day = { date: c[idx.date], sleep: Number(c[idx.sleep]), steps: Number(c[idx.steps]), hrv: Number(c[idx.hrv]), glucose: Number(c[idx.glucose]), weight: Number(c[idx.weight]) };
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day.date) || [day.sleep, day.steps, day.hrv, day.glucose, day.weight].some((n) => !Number.isFinite(n))) { setMsg("❌ Bad CSV row: " + line); return; }
+        imported.push(day);
+      }
+      if (!imported.length) { setMsg("❌ CSV has no data rows."); return; }
+      const merged = [...(daysState || []).filter((d) => !imported.some((i) => i.date === d.date)), ...imported].sort((a, b) => a.date.localeCompare(b.date));
+      const enc = await encrypt(key, JSON.stringify(merged));
+      localStorage.setItem("sealed_health_vault", JSON.stringify({ salt, iv: enc.iv, ct: enc.ct }));
+      setCipher(enc.ct); setDays(merged);
+      logAudit("Imported " + imported.length + " health days from CSV, re-encrypted on device");
+      setMsg("✅ Imported " + imported.length + " days from CSV and re-encrypted on this device. No upload to any server.");
+    } catch { setMsg("❌ Could not read that CSV file."); }
+  }
+  async function judgeDemo() {
+    setPassword("demo1234");
+    await store(SAMPLE, "demo1234");
+    setRecipient("Doctor"); setFields([]);
+    await createShare(SAMPLE, "Doctor", []);
+    setMsg("▶ Judge Demo done: 1) Sample Longevity Month vault encrypted on this device (password demo1234). 2) Doctor share created with Yes/No claims only — no raw fields. 3) Scroll to Research comparison: bucket only, raw never leaves. Lock the vault to hide everything.");
+    document.getElementById("share")?.scrollIntoView({ behavior: "smooth" });
+  }
+  function revoke(id: string) { const next = shares.map((s) => s.id === id ? { ...s, revoked: true } : s); setShares(next); localStorage.setItem("sealed_health_shares", JSON.stringify(next)); if (lastShare?.id === id) setLastShare({ ...lastShare, revoked: true }); logAudit("Health share revoked"); setMsg("🚫 Health share revoked. Recipient permission is cancelled on this device registry."); }
   const shareStatus = (s: Share) => s.revoked ? "REVOKED" : Date.now() > s.expiry ? "EXPIRED" : "ACTIVE";
   return (
     <>
-      <section className="card">
-        <span className="pill" style={{ background: "#d1fae5", color: "#065f46" }}>❤️ Health Data Sovereignty · /health</span>
+      <section className="card" id="vault">
+        <span className="pill" style={{ background: "#d1fae5", color: "#065f46" }}>❤️ Health Data Sovereignty</span>
         <h2>Your health data. Your permission.</h2>
         <p className="note">Longevity Month data — movement, sleep, HRV, glucose, weight — encrypted on <b>your device</b> (PBKDF2 + AES-GCM, same as Sealed vault). Share only Yes/No claims or fields you permit, for a limited time, revoke anytime. <b>Sample data is clearly labeled demo data.</b></p>
-        {msg && <div className="ok" style={{ marginBottom: 14 }}><b>{msg}</b></div>}
-        {!days ? (
+        <button className="btn green demo-cta" onClick={judgeDemo}>▶ Judge Demo — 60 seconds, one tap</button><p className="small">One tap: sample vault → Doctor share (claims only) → research bucket. Demo password: demo1234. Sample data is labeled demo data.</p>{msg && <div className="ok" style={{ marginBottom: 14 }}><b>{msg}</b></div>}
+        {!daysState ? (
           <>
             <div className="warn"><b>🔒 Health vault {exists ? "exists and is locked" : "not created yet"}.</b><p className="note" style={{ margin: "8px 0 0" }}>Raw sleep / steps / HRV / glucose / weight are hidden. {exists ? "Enter password to unlock." : "Create it with labeled sample Longevity Month data to demo."}</p></div>
             <label>Health vault password</label>
@@ -132,13 +185,13 @@ export default function HealthModule() {
           </>
         ) : (
           <>
-            <p className="note">Status: <b>🔓 Unlocked · {days.length} days · sample/demo data unless you edit it</b> <button className="btn red" onClick={lock}>Lock health vault</button></p>
+            <p className="note">Status: <b>🔓 Unlocked · {daysState.length} days · sample/demo data unless you edit it</b> <button className="btn red" onClick={lock}>Lock health vault</button></p>
             <div className="stats">
-              {FIELDS.map((f) => <div className="stat" key={f.id}><b>{Math.round(avg(days, f.id) * 10) / 10}{f.unit}</b><span>7-day avg {f.label}</span></div>)}
+              {FIELDS.map((f) => <div className="stat" key={f.id}><b>{Math.round(avg(daysState, f.id) * 10) / 10}{f.unit}</b><span>7-day avg {f.label}</span></div>)}
             </div>
             <div className="tablewrap" style={{ marginTop: 16 }}><table>
               <thead><tr><th>Date</th>{FIELDS.map((f) => <th key={f.id}>{f.label}</th>)}<th></th></tr></thead>
-              <tbody>{days.map((d) => <tr key={d.date}><td>{d.date}</td><td>{d.sleep}h</td><td>{d.steps}</td><td>{d.hrv}ms</td><td>{d.glucose}</td><td>{d.weight}kg</td><td><button className="btn ghost" style={{ margin: 0, padding: "8px 12px" }} onClick={() => setForm(d)}>Edit</button></td></tr>)}</tbody>
+              <tbody>{daysState.map((d) => <tr key={d.date}><td>{d.date}</td><td>{d.sleep}h</td><td>{d.steps}</td><td>{d.hrv}ms</td><td>{d.glucose}</td><td>{d.weight}kg</td><td><button className="btn ghost" style={{ margin: 0, padding: "8px 12px" }} onClick={() => setForm(d)}>Edit</button></td></tr>)}</tbody>
             </table></div>
             <h3>Add / edit a day</h3>
             <div className="grid">
@@ -146,24 +199,28 @@ export default function HealthModule() {
               {FIELDS.map((f) => <div key={f.id}><label>{f.label}</label><input type="number" step="any" value={form[f.id]} onChange={(e) => setForm({ ...form, [f.id]: Number(e.target.value) })} /></div>)}
             </div>
             <button className="btn" onClick={saveDay}>Save day (re-encrypt)</button>
+            <h3>📥 Import health data (CSV)</h3>
+            <p className="note">Real import, no upload: file is read and encrypted <b>on this device only</b>. Format: <b>date,sleep,steps,hrv,glucose,weight</b> — export from wearable/health app or spreadsheet.</p>
+            <input type="file" accept=".csv,text/csv" onChange={(e) => { const f = e.target.files?.[0]; if (f) importCsv(f); e.target.value = ""; }} />
+            <button className="btn ghost" onClick={downloadSampleCsv}>Download sample CSV</button>
           </>
         )}
         {cipher && <><h3>Stored ciphertext only — server/company sees this</h3><div className="mono">{cipher.slice(0, 420)}…</div></>}
       </section>
 
-      {days && (
-        <section className="card">
+      {daysState && (
+        <section className="card" id="share">
           <h2>🛡️ Permission sharing — Doctor / Research / Family / Insurer</h2>
           <p className="note">Recipient always gets <b>Yes/No claims only</b>: Slept 7h+, Steps 8,000+, HRV healthy, Glucose in range. Raw fields are included <b>only if you tick them</b>. Set expiry, revoke anytime.</p>
           <label>Share with</label>
-          <select value={recipient} onChange={(e) => setRecipient(e.target.value)}><option>Doctor</option><option>Research</option><option>Family</option><option>Insurer</option></select>
+          <select value={recipientState} onChange={(e) => setRecipient(e.target.value)}><option>Doctor</option><option>Research</option><option>Family</option><option>Insurer</option></select>
           <label>Permit raw fields (unticked = hidden)</label>
           <div className="grid">
-            {FIELDS.map((f) => <button type="button" key={f.id} className="scenario" style={{ textAlign: "left", border: fields.includes(f.id) ? "3px solid #12805c" : undefined }} onClick={() => toggleField(f.id)}><b>{fields.includes(f.id) ? "✅ Permit " : "🔒 Hide "}{f.label}</b><p className="small">{fields.includes(f.id) ? "Latest + 7-day average will be in share card." : "Raw value stays on your device."}</p></button>)}
+            {FIELDS.map((f) => <button type="button" key={f.id} className="scenario" style={{ textAlign: "left", border: fieldsState.includes(f.id) ? "3px solid #12805c" : undefined }} onClick={() => toggleField(f.id)}><b>{fieldsState.includes(f.id) ? "✅ Permit " : "🔒 Hide "}{f.label}</b><p className="small">{fieldsState.includes(f.id) ? "Latest + 7-day average will be in share card." : "Raw value stays on your device."}</p></button>)}
           </div>
           <label>Permission expiry</label>
           <select value={expiryH} onChange={(e) => setExpiryH(Number(e.target.value))}><option value={1}>1 hour</option><option value={24}>24 hours</option><option value={168}>7 days</option><option value={720}>30 days</option></select>
-          <button className="btn green" onClick={createShare}>Create permission share + QR</button>
+          <button className="btn green" onClick={() => createShare()}>Create permission share + QR</button>
           {lastShare && (
             <div className="qrbox">
               <h3>❤️ Health share card — for {lastShare.recipient} · {shareStatus(lastShare)}</h3>
@@ -179,13 +236,20 @@ export default function HealthModule() {
         </section>
       )}
 
-      {days && (
-        <section className="card">
+      <section className="card" id="audit">
+        <h2>🧾 Audit log — every share, on your device</h2>
+        <p className="note">You can see who got permission, when it expires, and revoke it. Audit stays on this device; no company tracking.</p>
+        {audit.length === 0 && <p className="note">No events yet. Run Judge Demo or create a share.</p>}
+        {audit.map((a, i) => <div className="row" key={i}><div><b>{a.event}</b><div className="small">{new Date(a.at).toLocaleString()}</div></div></div>)}
+      </section>
+
+      {daysState && (
+        <section className="card" id="research">
           <h2>🔬 Research comparison — bucket only, raw never leaves</h2>
           <p className="note">Join Longevity Month comparison/research without exposing raw data: only your <b>bucket</b> (range label) is compared with demo group average bucket, computed on your device.</p>
           <div className="grid">
             {(["sleep", "steps", "hrv", "glucose"] as FieldId[]).map((f) => {
-              const mine = avg(days, f); const group = GROUP[f];
+              const mine = avg(daysState, f); const group = GROUP[f];
               const pct = Math.min(100, Math.max(8, (mine / (group * 1.4)) * 100));
               return <div className="scenario" key={f}><b>{FIELDS.find((x) => x.id === f)?.label}</b><p className="small">Your bucket: <b>{bucket(f, mine)}</b><br />Demo group bucket: <b>{bucket(f, group)}</b><br />Raw values sent to research: <b>none</b></p><div style={{ background: "#e2e0f0", borderRadius: 999, height: 14, overflow: "hidden" }}><div style={{ width: pct + "%", height: "100%", background: "#12805c" }} /></div><p className="small">Bar shows bucket position only, not a raw export.</p></div>;
             })}

@@ -1,2 +1,2 @@
-import SealedApp from "../sealed-app";
-export default function Page() { return <SealedApp portal="verifier" initialTab="verify" />; }
+import { redirect } from "next/navigation";
+export default function Page() { redirect("/"); }
