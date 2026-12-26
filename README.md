@@ -114,3 +114,35 @@ key registry integration**, then ZK proofs + on-chain revocation.
 Pitch line: "Anyone typing age 18 is only self-claimed. In Sealed, Bank, College or
 Government checks your document once and signs it. After that you prove Yes/No forever
 without showing the document again — and tampering breaks the signature."
+
+## 3 portals — User / Verifier / Issuer (home screen)
+
+In real life Sealed has **3 separate portals**. In this hackathon demo all 3 live in
+one website (tabs) so judges see the full flow on one laptop. Home hero has 3 big cards:
+
+1. **👤 I am User** — normal person on their phone. My vault, create QR proof.
+   Raw documents never leave the phone. Tabs: My Vault, Create Proof, Consent & Audit,
+   Anonymous Report.
+2. **🏪 I am Verifier** — shop / bank / landlord. Show 4-digit code, scan QR, see
+   VALID Yes/No. Never sees DOB, exact income, or document copies.
+   Tab: Verify Proof + Verifier Dashboard.
+3. **🏛️ I am Issuer** — bank / college / government. Check document once, sign it.
+   Never sees where/when the user later proves. Tab: Issuer Verify.
+
+Judge Demo Mode stays prominent in the hero and runs all 3 portals in one tap.
+Tabs are grouped and labeled by portal. Real product: user mobile app + verifier
+web dashboard + issuer dashboard, separate logins.
+
+## Routes — real Next.js routing
+
+- `/` — Home: 3 portal cards (User / Verifier / Issuer) + Judge Demo CTA
+- `/user` — User Portal: My Vault, Create Proof, Consent & Audit, Anonymous Report
+  (`/user#create` opens Create Proof directly)
+- `/verifier` — Verifier Portal: Verify Proof + Verifier Dashboard.
+  QR share links point to `/verifier#proof=...` and auto-verify.
+  Old `/#proof=...` links still work — home redirects them to `/verifier#proof=...`.
+- `/issuer` — Issuer Portal: Bank / College / Government checks document once, signs
+- `/demo` — Judge Demo + scenarios + Why Sealed / Threat Model / Business & Roadmap
+
+Shared logic/components in `app/sealed-app.tsx`; each route is a thin page passing
+its portal + starting tab. Top nav + footer nav link all portals on every route.
