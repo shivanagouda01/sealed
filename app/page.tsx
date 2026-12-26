@@ -10,6 +10,7 @@ export default function Page() {
           <a href="#share">Share</a>
           <a href="#research">Research</a><a href="#audit">Audit</a>
           <a href="/message">✉️ One-Time Message</a>
+          <a href="/kleros">⚖️ Sealed Agents · Kleros</a>
           <a href="#storage">Where is data stored?</a>
         </nav>
       </div>
@@ -42,6 +43,12 @@ export default function Page() {
         <a className="btn" href="/message">✉️ Send a one-time sealed message</a>
       </section>
 
+      <section className="card" id="kleros">
+        <h2>⚖️ Sealed Agents — AI agents hire, pay, dispute with Kleros</h2>
+        <p className="note">Kleros add-on: a clinic AI agent hires a worker AI agent to verify a Sealed health proof. Payment locked in escrow, worker stakes a deposit, result comes with an evidence hash — <b>no raw health data</b>. If the buyer disputes, a <b>Kleros ruling decides who gets paid</b>, who loses the deposit, and what stays on the agent&apos;s reputation record.</p>
+        <a className="btn" href="/kleros">⚖️ Try Sealed Agents demo</a>
+      </section>
+
       <section className="card" id="storage">
         <h2>💾 Where is data stored?</h2>
         <div className="grid">
@@ -54,7 +61,7 @@ export default function Page() {
       </section>
 
       <footer className="footnav">
-        <a href="#vault">Health Vault</a><a href="#share">Share</a><a href="#research">Research</a><a href="#audit">Audit</a><a href="/message">✉️ One-Time Message</a><a href="#storage">Where is data stored?</a>
+        <a href="#vault">Health Vault</a><a href="#share">Share</a><a href="#research">Research</a><a href="#audit">Audit</a><a href="/message">✉️ One-Time Message</a><a href="/kleros">⚖️ Sealed Agents · Kleros</a><a href="#storage">Where is data stored?</a>
       </footer>
       <p className="small" style={{ textAlign: "center" }}>Sealed Health · ETHChiangmai &amp; Longevity Hackathon 2026 · Privacy &amp; Data Sovereignty · Demo data is clearly labeled</p>
     </main>
