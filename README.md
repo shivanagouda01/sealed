@@ -59,3 +59,14 @@ Deploy: import this GitHub repo in Vercel → Framework Next.js → Deploy. No e
   revocation list / on-chain registry so any verifier can check revocation.
 - Roadmap: ZK range proofs (age/income), W3C Verifiable Credentials + DIDs, revocation registry,
   verifier SDK for KYC/age-gating without document storage.
+
+## V2 — 1st prize push (26 Dec 2026)
+
+- **QR Proof + share link**: proof encoded in URL hash (`#proof=...`), opening link auto-verifies; QR generated with `qrcode` library for scanning on another phone.
+- **4 real-world scenarios**, one tap each: age check (bar/shop), student discount, income check (loan/rent), medicine taken (family).
+- **Privacy Score**: data-fields-NOT-shared counter + Sealed vs normal KYC comparison table.
+- **Verifier Dashboard**: verification history, valid/invalid stats, export audit log as JSON/text.
+- **Proof card download**: `.txt` / `.json` proof card + print.
+- **Crypto details panel**: PBKDF2 120k, AES-GCM 256, SHA-256 commitment, live nonce/commitment/hash/expiry from current proof.
+- **Business & Roadmap**: users free, verifiers pay per check, verifier SDK; roadmap ZK range proofs → DID/VC → on-chain revocation → pilot.
+- Hero 3-step visual, light theme kept, honest labeling kept: hash-commitment prototype, not full ZK-SNARK.

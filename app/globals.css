@@ -34,3 +34,17 @@ ul{line-height:1.65;color:#45405e}
 .lang button{border:1px solid #cfcbe4;background:#ffffff;color:#26215c;border-radius:999px;padding:8px 14px;font-weight:800}
 .lang button.on{background:#4f46e5;color:#ffffff;border-color:#4f46e5}
 @media(max-width:640px){.btn{width:100%;margin-right:0}.hero{padding:26px 16px}}
+.steps3{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:20px 0 6px}
+.step{background:#fff;border:1px solid #ddd6fe;border-radius:16px;padding:16px;position:relative}
+.step span{display:inline-flex;width:30px;height:30px;border-radius:50%;background:#4f46e5;color:#fff;font-weight:900;align-items:center;justify-content:center;margin-bottom:8px}
+.step b{display:block;font-size:17px}.step p{margin:6px 0 0;color:#5b5675;line-height:1.45}
+.scenario{background:#f7f5ef;border:1px solid #e2e0f0;border-radius:16px;padding:16px}
+.qrbox{margin-top:18px;background:#fff;border:2px dashed #a5b4fc;border-radius:18px;padding:18px;text-align:center}
+.qrbox img{max-width:100%;height:auto;border-radius:12px}
+.qrbox .mono{text-align:left}
+.crypto{margin-top:18px;background:#eef2ff;border:1px solid #c7d2fe;border-radius:18px;padding:18px}
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;min-width:560px}
+th,td{border:1px solid #e2e0f0;padding:12px;text-align:left;line-height:1.45}
+th{background:#eef2ff;color:#3730a3}
+@media print{.tabs,.lang,.btn{display:none!important}.wrap{max-width:100%}}

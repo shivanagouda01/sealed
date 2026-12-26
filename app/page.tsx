@@ -1,10 +1,18 @@
 "use client";
 import { useEffect, useState } from "react";
+import QRCode from "qrcode";
 
 type Profile = { name: string; dob: string; state: string; city: string; income: number; student: boolean; medicineTaken: boolean; healthNote: string };
 type ProofPayload = { v: number; id: string; claimId: string; claimLabel: string; result: boolean; expiry: number; issuedAt: number; nonce: string; commitment: string; hash: string };
 type Issued = ProofPayload & { revoked: boolean };
 type Audit = { time: number; action: string; detail: string };
+type Verification = { time: number; status: string; claimLabel: string; proofId: string };
+const SCENARIOS = [
+  { id: "age18", icon: "🍺", title: "Age check — bar / shop", who: "Shop asks: 18+?", hides: "Exact date of birth, name, address" },
+  { id: "student", icon: "🎓", title: "Student discount", who: "Store asks: student?", hides: "College, enrollment no., marks" },
+  { id: "income50k", icon: "🏠", title: "Income check — loan / rent", who: "Landlord asks: income above ₹50k?", hides: "Exact salary, employer, bank details" },
+  { id: "medicine", icon: "💊", title: "Medicine taken — family", who: "Family asks: medicine taken today?", hides: "Health note, diagnosis, full record" },
+];
 
 const emptyProfile: Profile = { name: "", dob: "2000-01-01", state: "Karnataka", city: "", income: 60000, student: true, medicineTaken: true, healthNote: "" };
 const sampleProfile: Profile = { name: "Demo Person", dob: "2004-05-10", state: "Karnataka", city: "Belagavi", income: 65000, student: true, medicineTaken: true, healthNote: "Private note — never shared in a proof" };
@@ -60,6 +68,11 @@ export default function Page() {
   const [anonCipher, setAnonCipher] = useState("");
   const [anonDecrypted, setAnonDecrypted] = useState("");
   const [demoStep, setDemoStep] = useState(0);
+  const [qrUrl, setQrUrl] = useState("");
+  const [shareLink, setShareLink] = useState("");
+  const [lastProof, setLastProof] = useState<ProofPayload | null>(null);
+  const [verifications, setVerifications] = useState<Verification[]>([]);
+  const [scenarioTitle, setScenarioTitle] = useState("");
 
   const t = lang === "th"
     ? { badge: "แทร็ก Privacy & Data Sovereignty", title: "พิสูจน์ โดยไม่เปิดเผย", sub: "เก็บข้อมูลส่วนตัวแบบเข้ารหัสในเครื่องของคุณ แชร์เฉพาะข้อพิสูจน์เดียว เช่น อายุ 18+ โดยไม่เปิดเผยวันเกิดจริง", demo: "โหมดสาธิตสำหรับกรรมการ", vault: "ตู้นิรภัยของฉัน", create: "สร้างข้อพิสูจน์", verify: "ตรวจสอบข้อพิสูจน์" }
@@ -71,7 +84,19 @@ export default function Page() {
       if (v) { setVaultExists(true); setCipherPreview(JSON.parse(v).ct || ""); }
       setIssued(JSON.parse(localStorage.getItem("sealed_issued") || "[]"));
       setAudit(JSON.parse(localStorage.getItem("sealed_audit") || "[]"));
+      setVerifications(JSON.parse(localStorage.getItem("sealed_verifications") || "[]"));
+      const m = window.location.hash.match(/proof=([^&]+)/);
+      if (m) {
+        const text = decodeURIComponent(m[1]);
+        setVerifyInput(text); setProofText(text); setTab("verify");
+        setTimeout(async () => {
+          const r = await verifyProofText(text, JSON.parse(localStorage.getItem("sealed_issued") || "[]"));
+          setVerifyResult(r); recordVerification(r);
+          setMsg("🔗 Proof link opened — auto-verified below. Raw data was not in the link.");
+        }, 300);
+      }
     } catch {}
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function addAudit(action: string, detail: string, base?: Audit[]) {
@@ -79,6 +104,27 @@ export default function Page() {
     setAudit(next); localStorage.setItem("sealed_audit", JSON.stringify(next)); return next;
   }
   function saveIssued(next: Issued[]) { setIssued(next); localStorage.setItem("sealed_issued", JSON.stringify(next)); }
+  function recordVerification(r: any) {
+    if (!r) return;
+    setVerifications((prev) => {
+      const next = [{ time: Date.now(), status: r.status, claimLabel: r.payload?.claimLabel || "Unknown proof", proofId: r.payload?.id || "" }, ...prev].slice(0, 100);
+      localStorage.setItem("sealed_verifications", JSON.stringify(next)); return next;
+    });
+  }
+  async function makeQrAndLink(text: string) {
+    const link = window.location.origin + window.location.pathname + "#proof=" + encodeURIComponent(text);
+    setShareLink(link);
+    try { setQrUrl(await QRCode.toDataURL(link, { width: 280, margin: 2, color: { dark: "#17142b", light: "#ffffff" } })); } catch { setQrUrl(""); }
+    return link;
+  }
+  function downloadFile(name: string, content: string, type = "text/plain") {
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const a = document.createElement("a"); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url);
+  }
+  function proofCardText() {
+    if (!lastProof) return proofText;
+    return ["SEALED — PROOF CARD", "Prove Without Revealing", "", "Claim: " + lastProof.claimLabel, "Result: " + (lastProof.result ? "YES" : "NO"), "Expires: " + new Date(lastProof.expiry).toLocaleString(), "Proof ID: " + lastProof.id, "SHA-256 commitment: " + lastProof.commitment, "Nonce: " + lastProof.nonce, "", "Share link: " + shareLink, "", "Proof code:", proofText, "", "Raw data NOT in this proof: name, exact DOB, exact income, address, health note.", "Honest prototype: hash-commitment selective disclosure, not a full ZK-SNARK yet."].join("\n");
+  }
 
   async function createVaultWith(p: Profile, pw: string) {
     const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -125,6 +171,7 @@ export default function Page() {
     const full: ProofPayload = { ...payload, hash };
     const text = "SEALED1." + b64urlEncode(JSON.stringify(full));
     saveIssued([{ ...full, revoked: false }, ...(baseIssued || issued)]);
+    setLastProof(full); await makeQrAndLink(text);
     return { text, full };
   }
   async function createProof() {
@@ -153,7 +200,7 @@ export default function Page() {
   }
   async function verify() {
     const r = await verifyProofText(verifyInput);
-    setVerifyResult(r);
+    setVerifyResult(r); recordVerification(r); if (r.payload) setLastProof(r.payload);
     addAudit("Proof verified", r.status + (r.payload ? " · " + r.payload.claimLabel : ""));
   }
   function revoke(id: string) {
@@ -186,13 +233,26 @@ export default function Page() {
     setDemoStep(3); setMsg("Demo Step 3/4: Verifier checks proof…");
     const freshIssued: Issued[] = JSON.parse(localStorage.getItem("sealed_issued") || "[]");
     const r = await verifyProofText(text, freshIssued);
-    setVerifyResult(r);
+    setVerifyResult(r); recordVerification(r);
     setDemoStep(4);
     addAudit("Demo proof verified", r.status, a);
     setMsg("✅ Demo complete: Verifier saw Age 18+ = YES. Exact date of birth was never shared.");
     setTab("demo");
   }
 
+  async function runScenario(sc: typeof SCENARIOS[number]) {
+    setScenarioTitle(sc.title); setClaimId(sc.id); setTab("demo");
+    await createVaultWith(sampleProfile, "demo1234"); setPassword("demo1234");
+    const { text } = await issueProofFor(sampleProfile, sc.id, 60, []);
+    setProofText(text); setVerifyInput(text);
+    const fresh: Issued[] = JSON.parse(localStorage.getItem("sealed_issued") || "[]");
+    const r = await verifyProofText(text, fresh);
+    setVerifyResult(r); recordVerification(r); setDemoStep(4);
+    addAudit("Scenario demo", sc.title + " → " + r.status);
+    setMsg("✅ " + sc.title + ": verifier saw only YES/NO. Hidden: " + sc.hides + ". Scan the QR or open the share link to verify on another phone.");
+  }
+  const fieldsNotShared = issued.length * 7;
+  const validCount = verifications.filter((v) => v.status.startsWith("VALID")).length;
   const claim = CLAIMS.find((c) => c.id === claimId)!;
 
   return (
@@ -211,6 +271,11 @@ export default function Page() {
           <div className="stat"><b>Yes / No</b><span>only what verifier sees</span></div>
           <div className="stat"><b>Revoke</b><span>consent you control</span></div>
         </div>
+        <div className="steps3">
+          <div className="step"><span>1</span><b>🔐 Lock data in your vault</b><p>Encrypted on your device. No server copy.</p></div>
+          <div className="step"><span>2</span><b>🧾 Share one proof / QR</b><p>Only Yes/No + expiry + hash. No document.</p></div>
+          <div className="step"><span>3</span><b>✅ Verifier checks in seconds</b><p>VALID or INVALID. Raw data never travels.</p></div>
+        </div>
         <button className="btn green" onClick={runDemo}>▶ {t.demo} — one tap</button>
         <p className="small">Honest prototype: hash-commitment selective disclosure with real Web Crypto. Not a full ZK-SNARK yet — roadmap below. No fake claims.</p>
       </section>
@@ -218,7 +283,7 @@ export default function Page() {
       {msg && <div className="card"><b>{msg}</b></div>}
 
       <nav className="tabs">
-        {[["demo", "▶ " + t.demo], ["vault", "🔐 " + t.vault], ["create", "🧾 " + t.create], ["verify", "✅ " + t.verify], ["consent", "🛡️ Consent & Audit"], ["anon", "🕵️ Anonymous Report"], ["threat", "🎯 Threat Model"]].map(([id, label]) => (
+        {[["demo", "▶ " + t.demo], ["vault", "🔐 " + t.vault], ["create", "🧾 " + t.create], ["verify", "✅ " + t.verify], ["consent", "🛡️ Consent & Audit"], ["anon", "🕵️ Anonymous Report"], ["why", "📊 Why Sealed"], ["threat", "🎯 Threat Model"], ["business", "💼 Business & Roadmap"]].map(([id, label]) => (
           <button key={id} className={"tab" + (tab === id ? " on" : "")} onClick={() => setTab(id)}>{label}</button>
         ))}
       </nav>
@@ -237,6 +302,44 @@ export default function Page() {
           {proofText && <><h3>Proof created in demo (share this, not the document)</h3><div className="mono">{proofText}</div><button className="btn ghost" onClick={() => copyText(proofText)}>Copy proof</button></>}
           {verifyResult?.payload && <div className={verifyResult.status.startsWith("VALID") ? "ok" : "bad"} style={{ marginTop: 14 }}><div className="big">{verifyResult.status}</div><p>{verifyResult.payload.claimLabel}: <b>{verifyResult.payload.result ? "YES" : "NO"}</b> · Expires {new Date(verifyResult.payload.expiry).toLocaleString()}</p><p>Not revealed: exact date of birth, name, income, city, health note.</p></div>}
           {cipherPreview && <><h3>What a server / company would see (ciphertext only)</h3><div className="mono">{cipherPreview.slice(0, 420)}…</div></>}
+          <h3>Real-world scenarios — one tap each</h3>
+          <div className="grid">
+            {SCENARIOS.map((sc) => (
+              <div className="scenario" key={sc.id}>
+                <div className="big">{sc.icon}</div><b>{sc.title}</b>
+                <p className="small">{sc.who}<br />Hidden: {sc.hides}</p>
+                <button className="btn ghost" onClick={() => runScenario(sc)}>▶ Run this scenario</button>
+              </div>
+            ))}
+          </div>
+          {scenarioTitle && <p className="note">Last scenario: <b>{scenarioTitle}</b></p>}
+          {qrUrl && (
+            <div className="qrbox">
+              <h3>📷 QR Proof — scan with another phone</h3>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={qrUrl} alt="QR code for Sealed proof share link" width={240} height={240} />
+              <p className="small">QR opens the share link and auto-verifies. Link contains only the proof — no raw data.</p>
+              <div className="mono">{shareLink}</div>
+              <button className="btn ghost" onClick={() => copyText(shareLink)}>Copy share link</button>
+              <button className="btn ghost" onClick={() => downloadFile("sealed-proof-card.txt", proofCardText())}>⬇ Proof card (.txt)</button>
+              <button className="btn ghost" onClick={() => downloadFile("sealed-proof.json", JSON.stringify({ proof: proofText, shareLink, payload: lastProof }, null, 2), "application/json")}>⬇ Proof (.json)</button>
+              <button className="btn ghost" onClick={() => window.print()}>🖨 Print proof card</button>
+            </div>
+          )}
+          {lastProof && (
+            <div className="crypto">
+              <h3>🔬 Crypto details — live values from current proof</h3>
+              <div className="grid">
+                <div className="stat"><b>PBKDF2</b><span>120,000 iterations · SHA-256 · password → key</span></div>
+                <div className="stat"><b>AES-GCM 256</b><span>authenticated encryption of vault</span></div>
+                <div className="stat"><b>SHA-256</b><span>hash commitment binds claim, hides raw value</span></div>
+                <div className="stat"><b>{new Date(lastProof.expiry).toLocaleTimeString()}</b><span>proof expiry — then it dies</span></div>
+              </div>
+              <p className="small">Nonce: <span className="mono" style={{ display: "block" }}>{lastProof.nonce}</span></p>
+              <p className="small">Commitment: <span className="mono" style={{ display: "block" }}>{lastProof.commitment}</span></p>
+              <p className="small">Proof hash: <span className="mono" style={{ display: "block" }}>{lastProof.hash}</span></p>
+            </div>
+          )}
         </section>
       )}
 
@@ -277,7 +380,7 @@ export default function Page() {
           <select value={expiryMin} onChange={(e) => setExpiryMin(Number(e.target.value))}><option value={10}>10 minutes</option><option value={60}>1 hour</option><option value={1440}>24 hours</option><option value={10080}>7 days</option></select>
           <p className="note">Will NOT reveal: <b>{claim.hidden}</b>. {profile ? "Your result: " + (claim.check(profile) ? "YES ✅" : "NO ❌") : "Unlock vault to create."}</p>
           <button className="btn green" onClick={createProof}>Create proof</button>
-          {proofText && <><h3>Share this proof code / link text</h3><div className="mono">{proofText}</div><button className="btn ghost" onClick={() => copyText(proofText)}>Copy proof</button><button className="btn ghost" onClick={() => setTab("verify")}>Go to Verify →</button></>}
+          {proofText && <><h3>Share this proof code / link text</h3><div className="mono">{proofText}</div><button className="btn ghost" onClick={() => copyText(proofText)}>Copy proof</button><button className="btn ghost" onClick={() => copyText(shareLink)}>Copy share link</button><button className="btn ghost" onClick={() => downloadFile("sealed-proof-card.txt", proofCardText())}>⬇ Proof card</button><button className="btn ghost" onClick={() => setTab("verify")}>Go to Verify →</button>{qrUrl && <div className="qrbox"><h3>📷 QR Proof</h3>{/* eslint-disable-next-line @next/next/no-img-element */}<img src={qrUrl} alt="QR code for Sealed proof" width={220} height={220} /></div>}</>}
         </section>
       )}
 
@@ -296,6 +399,61 @@ export default function Page() {
               <p><b>Raw data NOT revealed:</b> exact date of birth, exact income, full address/city, college details, health note, password, vault contents.</p>
             </div>
           ) : <div className="bad" style={{ marginTop: 16 }}><div className="big">{verifyResult.status}</div></div>)}
+        </section>
+      )}
+
+      {tab === "verify" && (
+        <section className="card">
+          <h2>📋 Verifier Dashboard</h2>
+          <div className="stats">
+            <div className="stat"><b>{verifications.length}</b><span>total verifications</span></div>
+            <div className="stat"><b>{validCount}</b><span>valid proofs</span></div>
+            <div className="stat"><b>{verifications.length - validCount}</b><span>expired / revoked / invalid</span></div>
+            <div className="stat"><b>{fieldsNotShared}</b><span>data fields NOT shared</span></div>
+          </div>
+          {verifications.length === 0 && <p className="note">No verifications yet. Run demo or verify a proof.</p>}
+          {verifications.slice(0, 10).map((v, i) => <div className="row" key={i}><div><span className="pill">{v.status}</span><b>{v.claimLabel}</b></div><span className="small">{new Date(v.time).toLocaleTimeString()}</span></div>)}
+          <button className="btn ghost" onClick={() => downloadFile("sealed-audit-log.json", JSON.stringify({ audit, verifications, issued: issued.map(({ id, claimLabel, result, expiry, revoked }) => ({ id, claimLabel, result, expiry, revoked })) }, null, 2), "application/json")}>⬇ Export audit log (JSON)</button>
+          <button className="btn ghost" onClick={() => downloadFile("sealed-audit-log.txt", audit.map((a) => new Date(a.time).toLocaleString() + "  " + a.action + "  " + a.detail).join("\n"))}>⬇ Export audit log (text)</button>
+        </section>
+      )}
+
+      {tab === "why" && (
+        <section className="card">
+          <h2>📊 Privacy Score — over-sharing saved</h2>
+          <div className="stats">
+            <div className="stat"><b>{fieldsNotShared}</b><span>data fields NOT shared ({issued.length} proofs × 7 fields)</span></div>
+            <div className="stat"><b>1</b><span>fact shared per proof (Yes/No)</span></div>
+            <div className="stat"><b>0</b><span>document copies stored by companies</span></div>
+            <div className="stat"><b>100%</b><span>proofs you can expire / revoke</span></div>
+          </div>
+          <h3>Sealed vs normal KYC / document sharing</h3>
+          <div className="tablewrap"><table>
+            <thead><tr><th></th><th>Normal KYC</th><th>Sealed</th></tr></thead>
+            <tbody>
+              <tr><td>Fields shared for age check</td><td>Name, DOB, address, photo, ID number…</td><td><b>1 fact: Age 18+ = Yes</b></td></tr>
+              <tr><td>Copies stored by company</td><td>Yes, forever</td><td><b>None — proof only, with expiry</b></td></tr>
+              <tr><td>Leak risk</td><td>Full identity in every leak</td><td><b>Hash + Yes/No, useless to attackers</b></td></tr>
+              <tr><td>Revoke access</td><td>Impossible</td><td><b>Revoke / expire anytime</b></td></tr>
+              <tr><td>Data owner</td><td>Company database</td><td><b>You, on your device</b></td></tr>
+            </tbody>
+          </table></div>
+          <p className="note">Every proof replaces a full document copy with one expiring Yes/No. That is data sovereignty in practice.</p>
+        </section>
+      )}
+
+      {tab === "business" && (
+        <section className="card">
+          <h2>💼 Sustainability — who pays, roadmap</h2>
+          <div className="grid">
+            <div><h3>Who pays</h3><ul><li><b>Users: free forever</b> — privacy is a right, not a premium feature</li><li><b>Verifiers pay per check</b> — shops, landlords, platforms pay a small fee per proof verification, cheaper than KYC document handling + leak liability</li><li><b>Verifier SDK / API</b> for age-gating, student discounts, rental & loan pre-checks</li></ul></div>
+            <div><h3>Why verifiers want it</h3><ul><li>No document storage = no leak liability</li><li>Faster check: scan QR, VALID in seconds</li><li>Compliance-friendly: collect less data by design</li></ul></div>
+          </div>
+          <h3>Roadmap</h3>
+          <div className="row"><div><b>Now — Hackathon prototype</b><div className="small">AES-GCM vault, hash-commitment proofs, QR/share link, revoke, audit</div></div><span className="pill">LIVE</span></div>
+          <div className="row"><div><b>Next 3 months</b><div className="small">True ZK range proofs (age/income), W3C Verifiable Credentials + DIDs, issuer-signed claims</div></div><span className="pill">ZK + DID</span></div>
+          <div className="row"><div><b>Next 6 months</b><div className="small">On-chain revocation registry, verifier SDK, pilot with shops / rental platforms in India & Thailand</div></div><span className="pill">PILOT</span></div>
+          <p className="note">Honest today, credible tomorrow: real encryption now, ZK next — no fake claims.</p>
         </section>
       )}
 
