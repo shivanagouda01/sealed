@@ -8,14 +8,15 @@ Longevity Month generates sleep, movement, HRV and glucose data. Today sharing i
 
 ## Solution
 - Encrypted health vault on your device: sleep, steps, HRV, glucose, weight (PBKDF2 120k + AES-GCM, Web Crypto). Sample Longevity Month data is clearly labeled demo data.
-- Permission sharing: Doctor / Research / Family / Insurer, Yes/No claims (Slept 7h+, Steps 8,000+, HRV healthy, Glucose in range), raw fields only if permitted, expiry, revoke, QR share card.
+- Permission sharing: Doctor / Research / Family / Insurer. Fixed questions only (Slept 7h+, Steps 8,000+, HRV healthy, Glucose in range), each approved by the user — no custom thresholds, so repeated questions cannot narrow down the real value. The Yes/No answer is encrypted separately with a new one-time key in the share-link fragment; the recipient never needs the vault password. Expiry, revoke, QR share link.
+- Trust: a mock device signs the data hash + answer (ECDSA P-256, Web Crypto) and the recipient view verifies it. Mock device signature — demo only, real device/issuer signing is roadmap.
 - Research comparison: bucket only vs demo group average, computed on device, raw never leaves.
 
 ## Where is data stored?
-No server, no database. Encrypted ciphertext only in browser localStorage on the device. Password never stored. QR contains only claims/permitted fields/expiry/hash. Clear browser data = vault gone. Roadmap: encrypted backup/recovery, biometrics, wearable sync, secure aggregation/ZK.
+No server, no database. AES-GCM ciphertext only in browser localStorage on the device; it can't be read without your password. New vaults require a long password (minimum 12 characters) with a strength meter. Password never stored. Forgotten password = lost data, no reset. Encrypted backup export/import restores the vault with the same password. Roadmap: biometrics, wearable sync, real device/issuer signing, secure aggregation/ZK.
 
 ## Judge demo (60 seconds)
-Open live link, tap "Judge Demo" (password demo1234): sample vault encrypted -> Doctor share with claims only -> research bucket comparison -> lock vault.
+Open live link, tap "Judge Demo" (long demo password DemoHealth2026!): sample vault encrypted -> approve 4 fixed questions -> encrypted answer link for Doctor (open it as recipient: Yes/No only, mock signature valid, no password) -> research bucket comparison -> lock vault.
 
 ## Run locally (Windows)
 ```

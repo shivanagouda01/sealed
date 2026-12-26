@@ -3,7 +3,18 @@ import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 
 type Day = { date: string; sleep: number; steps: number; hrv: number; glucose: number; weight: number };
-type Share = { id: string; recipient: string; fields: string[]; claims: { label: string; result: boolean }[]; permittedRaw: Record<string, number>; hidden: string[]; createdAt: number; expiry: number; revoked: boolean; hash: string };
+type Answer = { id: string; label: string; result: boolean };
+type Share = {
+  id: string; recipient: string; claims: Answer[]; createdAt: number; expiry: number;
+  revoked: boolean; hash: string; link?: string; deviceFingerprint?: string;
+};
+type SharePayload = {
+  v: 1; id: string; recipient: string; answers: Answer[]; createdAt: number; expiry: number;
+  dataHash: string; devicePublicKey: string; deviceFingerprint: string; signature: string;
+};
+type ShareView = { payload: SharePayload; signatureValid: boolean; expired: boolean; revoked: boolean } | { error: string };
+
+const DEMO_PASSWORD = "DemoHealth2026!";
 const FIELDS = [
   { id: "sleep", label: "Sleep (hours)", unit: "h" },
   { id: "steps", label: "Steps", unit: "" },
@@ -12,6 +23,17 @@ const FIELDS = [
   { id: "weight", label: "Weight (kg)", unit: "kg" },
 ] as const;
 type FieldId = typeof FIELDS[number]["id"];
+
+// Fixed questions only. No custom thresholds: repeated questions such as
+// "over 7 hours?" then "over 7.5 hours?" would narrow down the real value.
+const FIXED_QUESTIONS = [
+  { id: "sleep-7h", label: "Slept 7h+ (7-day average)", test: (d: Day[]) => avg(d, "sleep") >= 7 },
+  { id: "steps-8000", label: "Steps 8,000+ (7-day average)", test: (d: Day[]) => avg(d, "steps") >= 8000 },
+  { id: "hrv-healthy", label: "HRV healthy (45ms+ average)", test: (d: Day[]) => avg(d, "hrv") >= 45 },
+  { id: "glucose-range", label: "Glucose in range (70–110 average)", test: (d: Day[]) => avg(d, "glucose") >= 70 && avg(d, "glucose") <= 110 },
+] as const;
+type QuestionId = typeof FIXED_QUESTIONS[number]["id"];
+
 const SAMPLE: Day[] = [
   { date: "2026-12-20", sleep: 6.8, steps: 7200, hrv: 48, glucose: 104, weight: 68.4 },
   { date: "2026-12-21", sleep: 7.4, steps: 9100, hrv: 54, glucose: 98, weight: 68.2 },
@@ -22,16 +44,42 @@ const SAMPLE: Day[] = [
   { date: "2026-12-26", sleep: 7.3, steps: 8600, hrv: 55, glucose: 99, weight: 67.7 },
 ];
 const GROUP = { sleep: 6.9, steps: 7600, hrv: 49, glucose: 106, weight: 70.2 };
+
 function b64(bytes: Uint8Array) { let s = ""; bytes.forEach((b) => (s += String.fromCharCode(b))); return btoa(s); }
 function unb64(v: string) { const s = atob(v); const o = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) o[i] = s.charCodeAt(i); return o; }
+function b64url(bytes: Uint8Array) { return b64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
+function unb64url(v: string) { const s = v.replace(/-/g, "+").replace(/_/g, "/"); return unb64(s + "=".repeat((4 - (s.length % 4)) % 4)); }
+const avg = (d: Day[], f: FieldId) => d.reduce((a, x) => a + x[f], 0) / Math.max(1, d.length);
+
 async function deriveKey(pw: string, salt: Uint8Array) {
   const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt as BufferSource, iterations: 120000, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt: salt as BufferSource, iterations: 120000, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"],
+  );
 }
-async function encrypt(key: CryptoKey, text: string) { const iv = crypto.getRandomValues(new Uint8Array(12)); const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource }, key, new TextEncoder().encode(text)); return { iv: b64(iv), ct: b64(new Uint8Array(ct)) }; }
-async function decrypt(key: CryptoKey, iv: string, ct: string) { return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) as BufferSource }, key, unb64(ct) as BufferSource)); }
-async function sha(text: string) { const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)); return Array.from(new Uint8Array(b)).map((x) => x.toString(16).padStart(2, "0")).join(""); }
-const avg = (d: Day[], f: FieldId) => d.reduce((a, x) => a + x[f], 0) / Math.max(1, d.length);
+async function encrypt(key: CryptoKey, text: string) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource }, key, new TextEncoder().encode(text));
+  return { iv: b64(iv), ct: b64(new Uint8Array(ct)) };
+}
+async function decrypt(key: CryptoKey, iv: string, ct: string) {
+  return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) as BufferSource }, key, unb64(ct) as BufferSource));
+}
+async function sha(text: string) {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(b)).map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+function passwordStrength(pw: string) {
+  let score = 0;
+  if (pw.length >= 12) score++;
+  if (pw.length >= 16) score++;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score++;
+  if (/\d/.test(pw)) score++;
+  if (/[^A-Za-z0-9]/.test(pw)) score++;
+  const label = pw.length < 12 ? "Too short — minimum 12 characters" : score <= 2 ? "Weak" : score === 3 ? "Fair" : score === 4 ? "Strong" : "Very strong";
+  return { score, label, pct: Math.min(100, (score / 5) * 100) };
+}
 function bucket(f: FieldId, v: number) {
   if (f === "sleep") return v >= 7.5 ? "7.5h+ (great)" : v >= 7 ? "7–7.5h (good)" : v >= 6 ? "6–7h (ok)" : "under 6h (low)";
   if (f === "steps") return v >= 10000 ? "10,000+ (active)" : v >= 8000 ? "8,000–10,000 (good)" : v >= 5000 ? "5,000–8,000 (ok)" : "under 5,000 (low)";
@@ -40,8 +88,29 @@ function bucket(f: FieldId, v: number) {
   return "weight bucket hidden";
 }
 
+// Mock device identity (demo only). In production the wearable / issuer
+// holds the private key and signs measurements at the source.
+async function mockDevice() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("sealed_health_mock_device") || "null");
+    if (saved?.privateJwk && saved?.publicRaw) {
+      const privateKey = await crypto.subtle.importKey("jwk", saved.privateJwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+      return { privateKey, publicRaw: saved.publicRaw as string, fingerprint: saved.fingerprint as string };
+    }
+  } catch {}
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const publicRaw = b64url(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+  const privateJwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+  const fingerprint = (await sha(publicRaw)).slice(0, 16);
+  localStorage.setItem("sealed_health_mock_device", JSON.stringify({ privateJwk, publicRaw, fingerprint }));
+  return { privateKey: pair.privateKey, publicRaw, fingerprint };
+}
+const signedText = (p: Omit<SharePayload, "signature" | "devicePublicKey" | "deviceFingerprint">) =>
+  JSON.stringify({ v: p.v, id: p.id, recipient: p.recipient, answers: p.answers, createdAt: p.createdAt, expiry: p.expiry, dataHash: p.dataHash });
+
 export default function HealthModule() {
   const [password, setPassword] = useState("");
+  const [ackLost, setAckLost] = useState(false);
   const [daysState, setDays] = useState<Day[] | null>(null);
   const [key, setKey] = useState<CryptoKey | null>(null);
   const [salt, setSalt] = useState("");
@@ -50,18 +119,50 @@ export default function HealthModule() {
   const [msg, setMsg] = useState("");
   const [form, setForm] = useState<Day>({ date: "2026-12-26", sleep: 7.3, steps: 8600, hrv: 55, glucose: 99, weight: 67.7 });
   const [recipientState, setRecipient] = useState("Doctor");
-  const [fieldsState, setFields] = useState<FieldId[]>(["sleep", "steps"]);
+  const [approved, setApproved] = useState<QuestionId[]>([]);
   const [expiryH, setExpiryH] = useState(24);
   const [shares, setShares] = useState<Share[]>([]);
   const [qr, setQr] = useState("");
   const [lastShare, setLastShare] = useState<Share | null>(null);
   const [audit, setAudit] = useState<{ at: number; event: string }[]>([]);
+  const [shareView, setShareView] = useState<ShareView | null>(null);
+  const strength = passwordStrength(password);
+
   function logAudit(event: string) {
     try {
       const next = [{ at: Date.now(), event }, ...JSON.parse(localStorage.getItem("sealed_health_audit") || "[]")].slice(0, 50);
       localStorage.setItem("sealed_health_audit", JSON.stringify(next)); setAudit(next);
     } catch {}
   }
+
+  // Doctor / recipient view: the one-time key is in the link fragment, which
+  // browsers do not send to servers. It decrypts the Yes/No answer only —
+  // the recipient never needs (and never gets) the vault password.
+  async function openShareLink() {
+    const hash = window.location.hash.replace(/^#/, "");
+    const params = new URLSearchParams(hash);
+    const share = params.get("share"); const keyParam = params.get("key");
+    if (!share || !keyParam) return;
+    try {
+      const [ivPart, ctPart] = share.split(".");
+      const oneTimeKey = await crypto.subtle.importKey("raw", unb64url(keyParam) as BufferSource, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64url(ivPart) as BufferSource }, oneTimeKey, unb64url(ctPart) as BufferSource);
+      const payload = JSON.parse(new TextDecoder().decode(plain)) as SharePayload;
+      const publicKey = await crypto.subtle.importKey("raw", unb64url(payload.devicePublicKey) as BufferSource, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+      const signatureValid = await crypto.subtle.verify(
+        { name: "ECDSA", hash: "SHA-256" }, publicKey,
+        unb64url(payload.signature) as BufferSource,
+        new TextEncoder().encode(signedText(payload)),
+      );
+      let revoked = false;
+      try { revoked = (JSON.parse(localStorage.getItem("sealed_health_shares") || "[]") as Share[]).some((s) => s.id === payload.id && s.revoked); } catch {}
+      setShareView({ payload, signatureValid, expired: Date.now() > payload.expiry, revoked });
+      logAudit("Share link opened and answer decrypted with one-time key (signature " + (signatureValid ? "valid" : "INVALID") + ")");
+    } catch {
+      setShareView({ error: "❌ This share link could not be decrypted or was tampered with. AES-GCM decryption failed — no answer is shown." });
+    }
+  }
+
   useEffect(() => {
     try {
       const v = localStorage.getItem("sealed_health_vault");
@@ -69,30 +170,35 @@ export default function HealthModule() {
       setShares(JSON.parse(localStorage.getItem("sealed_health_shares") || "[]"));
       setAudit(JSON.parse(localStorage.getItem("sealed_health_audit") || "[]"));
     } catch {}
+    openShareLink();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  async function store(data: Day[], pw: string, existingSalt?: string) {
-    const s = existingSalt ? unb64(existingSalt) : crypto.getRandomValues(new Uint8Array(16));
+
+  async function store(data: Day[], pw: string) {
+    const s = crypto.getRandomValues(new Uint8Array(16));
     const k = await deriveKey(pw, s);
     const enc = await encrypt(k, JSON.stringify(data));
     localStorage.setItem("sealed_health_vault", JSON.stringify({ salt: b64(s), iv: enc.iv, ct: enc.ct }));
     setKey(k); setSalt(b64(s)); setCipher(enc.ct); setExists(true); setDays(data);
   }
   async function createSample() {
-    if (password.length < 4) { setMsg("Set a health vault password (at least 4 characters). Demo: demo1234"); return; }
+    if (password.length < 12) { setMsg("❌ Use a long password — minimum 12 characters. A short password can be guessed. Demo password: " + DEMO_PASSWORD); return; }
+    if (!ackLost) { setMsg("❌ Tick the warning first: if you forget this password, your data is lost — it can't be read without your password, and we cannot reset it."); return; }
     await store(SAMPLE, password);
-    logAudit("Health vault created with labeled sample data, encrypted on device"); setMsg("✅ Sample Longevity Month health data encrypted with AES-GCM on this device. Only ciphertext is stored.");
+    logAudit("Health vault created with labeled sample data, encrypted on device");
+    setMsg("✅ Sample Longevity Month health data encrypted with Web Crypto PBKDF2 + AES-GCM on this device. It can't be read without your password. Export an encrypted backup below.");
   }
   async function unlock() {
     try {
       const v = JSON.parse(localStorage.getItem("sealed_health_vault") || "null");
-      if (!v) { setMsg("No health vault yet — create one with sample data first."); return; }
+      if (!v) { setMsg("No health vault yet — create one with sample data first, or import an encrypted backup."); return; }
       const k = await deriveKey(password, unb64(v.salt));
       const data = JSON.parse(await decrypt(k, v.iv, v.ct)) as Day[];
       setKey(k); setSalt(v.salt); setCipher(v.ct); setDays(data);
       logAudit("Health vault unlocked on device"); setMsg("✅ Health vault unlocked. Raw data is shown only to you, on this device.");
-    } catch { setMsg("❌ Wrong password. AES-GCM decryption failed — health data stays sealed."); }
+    } catch { setMsg("❌ Wrong password. AES-GCM decryption failed — the data can't be read without your password."); }
   }
-  function lock() { logAudit("Health vault locked"); setDays(null); setKey(null); setPassword(""); setLastShare(null); setQr(""); setMsg("🔒 Health vault locked. Sleep, steps, HRV, glucose and weight removed from screen."); }
+  function lock() { logAudit("Health vault locked"); setDays(null); setKey(null); setPassword(""); setApproved([]); setLastShare(null); setQr(""); setMsg("🔒 Health vault locked. Sleep, steps, HRV, glucose and weight removed from screen."); }
   async function saveDay() {
     if (!daysState || !key) return;
     const next = [...daysState.filter((d) => d.date !== form.date), form].sort((a, b) => a.date.localeCompare(b.date));
@@ -100,31 +206,40 @@ export default function HealthModule() {
     localStorage.setItem("sealed_health_vault", JSON.stringify({ salt, iv: enc.iv, ct: enc.ct }));
     setCipher(enc.ct); setDays(next); setMsg("✅ Day saved and re-encrypted. No server copy.");
   }
-  function toggleField(f: FieldId) { setFields((p) => p.includes(f) ? p.filter((x) => x !== f) : [...p, f]); }
-  async function createShare(daysOverride?: Day[], recipientOverride?: string, fieldsOverride?: FieldId[]) {
+  function toggleQuestion(id: QuestionId) { setApproved((p) => p.includes(id) ? p.filter((x) => x !== id) : [...p, id]); }
+
+  async function createShare(daysOverride?: Day[], recipientOverride?: string, approvedOverride?: QuestionId[]) {
     const days = daysOverride || daysState;
     const recipient = recipientOverride || recipientState;
-    const fields = fieldsOverride !== undefined ? fieldsOverride : fieldsState;
+    const approvedIds = approvedOverride !== undefined ? approvedOverride : approved;
     if (!days?.length) { setMsg("Unlock health vault first."); return; }
-    const latest = days[days.length - 1];
-    const claims = [
-      { label: "Slept 7h+ (7-day average)", result: avg(days, "sleep") >= 7 },
-      { label: "Steps 8,000+ (7-day average)", result: avg(days, "steps") >= 8000 },
-      { label: "HRV healthy (45ms+ average)", result: avg(days, "hrv") >= 45 },
-      { label: "Glucose in range (70–110 average)", result: avg(days, "glucose") >= 70 && avg(days, "glucose") <= 110 },
-    ];
-    const permittedRaw: Record<string, number> = {};
-    fields.forEach((f) => { permittedRaw[f + "_latest"] = latest[f]; permittedRaw[f + "_7day_avg"] = Math.round(avg(days, f) * 10) / 10; });
-    const hidden = FIELDS.filter((f) => !fieldsState.includes(f.id)).map((f) => f.label);
-    const base = { id: Array.from(crypto.getRandomValues(new Uint8Array(6))).map((x) => x.toString(16).padStart(2, "0")).join(""), recipient, fields, claims, permittedRaw, hidden, createdAt: Date.now(), expiry: Date.now() + expiryH * 3600000, revoked: false };
-    const share: Share = { ...base, hash: await sha(JSON.stringify(base)) };
-    const next = [share, ...shares];
-    setShares(next); localStorage.setItem("sealed_health_shares", JSON.stringify(next)); setLastShare(share);
-    const card = "SEALED HEALTH SHARE\nFor: " + recipient + "\nExpires: " + new Date(share.expiry).toLocaleString() + "\nClaims: " + claims.map((c) => c.label + " = " + (c.result ? "YES" : "NO")).join("; ") + "\nPermitted raw fields only: " + (fields.join(", ") || "none") + " " + JSON.stringify(permittedRaw) + "\nHidden: " + (hidden.join(", ") || "none") + "\nHash: " + share.hash;
-    try { setQr(await QRCode.toDataURL(card, { width: 260, margin: 2 })); } catch { setQr(""); }
-    logAudit("Permission share created for " + recipient + " (claims" + (fields.length ? " + permitted: " + fields.join(", ") : " only") + ", expires " + new Date(share.expiry).toLocaleString() + ")"); setMsg("✅ Permission share created for " + recipient + ". They see Yes/No claims" + (fields.length ? " + only permitted fields: " + fields.join(", ") : " only — no raw fields") + ". Hidden: " + (hidden.join(", ") || "none") + ".");
+    if (!approvedIds.length) { setMsg("❌ Approve at least one fixed question. Only questions you tick are answered — nothing else is shared."); return; }
+    const answers: Answer[] = FIXED_QUESTIONS.filter((q) => approvedIds.includes(q.id)).map((q) => ({ id: q.id, label: q.label, result: q.test(days) }));
+    const base = {
+      v: 1 as const,
+      id: Array.from(crypto.getRandomValues(new Uint8Array(6))).map((x) => x.toString(16).padStart(2, "0")).join(""),
+      recipient, answers, createdAt: Date.now(), expiry: Date.now() + expiryH * 3600000,
+      dataHash: await sha(JSON.stringify(days)),
+    };
+    // Mock device signs the data hash + answer, so the recipient can check
+    // the answer was not typed or changed after signing (demo only).
+    const device = await mockDevice();
+    const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, device.privateKey, new TextEncoder().encode(signedText(base)));
+    const payload: SharePayload = { ...base, devicePublicKey: device.publicRaw, deviceFingerprint: device.fingerprint, signature: b64url(new Uint8Array(sig)) };
+    // Encrypt the answer separately with a fresh one-time key. The key goes
+    // in the share-link fragment; the vault password is never shared.
+    const oneTimeKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource }, oneTimeKey, new TextEncoder().encode(JSON.stringify(payload)));
+    const rawKey = new Uint8Array(await crypto.subtle.exportKey("raw", oneTimeKey));
+    const link = window.location.origin + window.location.pathname + "#share=" + b64url(iv) + "." + b64url(new Uint8Array(ct)) + "&key=" + b64url(rawKey);
+    const share: Share = { id: base.id, recipient, claims: answers, createdAt: base.createdAt, expiry: base.expiry, revoked: false, hash: await sha(JSON.stringify(base)), link, deviceFingerprint: device.fingerprint };
+    const stored = [{ ...share, link: undefined }, ...shares];
+    setShares(stored); localStorage.setItem("sealed_health_shares", JSON.stringify(stored)); setLastShare(share);
+    try { setQr(await QRCode.toDataURL(link, { width: 300, margin: 2 })); } catch { setQr(""); }
+    logAudit("Encrypted answer share created for " + recipient + " (" + answers.length + " approved fixed question(s), expires " + new Date(share.expiry).toLocaleString() + ")");
+    setMsg("✅ Encrypted answer link created for " + recipient + ". They open the link and see only the " + answers.length + " approved Yes/No answer(s) — no vault password needed, no raw data. Anyone with the full link can open it until expiry, so send it privately.");
   }
-
 
   function downloadSampleCsv() {
     const csv = "date,sleep,steps,hrv,glucose,weight\n" + SAMPLE.map((d) => [d.date, d.sleep, d.steps, d.hrv, d.glucose, d.weight].join(",")).join("\n");
@@ -158,30 +273,100 @@ export default function HealthModule() {
       setMsg("✅ Imported " + imported.length + " days from CSV and re-encrypted on this device. No upload to any server.");
     } catch { setMsg("❌ Could not read that CSV file."); }
   }
+
+  // Encrypted backup: the file holds only AES-GCM ciphertext. It still
+  // can't be read without your password — there is no recovery backdoor.
+  function exportBackup() {
+    const v = localStorage.getItem("sealed_health_vault");
+    if (!v) { setMsg("No health vault to back up yet — create one first."); return; }
+    const backup = { type: "sealed-health-encrypted-backup", version: 1, exportedAt: new Date().toISOString(), crypto: "Web Crypto PBKDF2 (120000 rounds, SHA-256) + AES-GCM-256", note: "This backup can't be read without your vault password. Forgotten password = lost data.", vault: JSON.parse(v) };
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" }));
+    a.download = "sealed-health-backup.json"; a.click(); URL.revokeObjectURL(a.href);
+    logAudit("Encrypted backup exported");
+    setMsg("✅ Encrypted backup downloaded. Keep it safe — it can't be read without your password, and if you forget the password the data is lost.");
+  }
+  async function importBackup(file: File) {
+    try {
+      const parsed = JSON.parse(await file.text());
+      const v = parsed?.vault;
+      if (parsed?.type !== "sealed-health-encrypted-backup" || !v?.salt || !v?.iv || !v?.ct) { setMsg("❌ That is not a Sealed Health encrypted backup file."); return; }
+      localStorage.setItem("sealed_health_vault", JSON.stringify({ salt: v.salt, iv: v.iv, ct: v.ct }));
+      setExists(true); setCipher(v.ct); setDays(null); setKey(null); setLastShare(null); setQr("");
+      logAudit("Encrypted backup imported (vault locked)");
+      setMsg("✅ Encrypted backup imported. Enter your vault password above and tap Unlock to restore your data.");
+      document.getElementById("vault")?.scrollIntoView({ behavior: "smooth" });
+    } catch { setMsg("❌ Could not read that backup file."); }
+  }
+
   async function judgeDemo() {
-    setPassword("demo1234");
-    await store(SAMPLE, "demo1234");
-    setRecipient("Doctor"); setFields([]);
-    await createShare(SAMPLE, "Doctor", []);
-    setMsg("▶ Judge Demo done: 1) Sample Longevity Month vault encrypted on this device (password demo1234). 2) Doctor share created with Yes/No claims only — no raw fields. 3) Scroll to Research comparison: bucket only, raw never leaves. Lock the vault to hide everything.");
+    setPassword(DEMO_PASSWORD); setAckLost(true);
+    await store(SAMPLE, DEMO_PASSWORD);
+    const all = FIXED_QUESTIONS.map((q) => q.id);
+    setRecipient("Doctor"); setApproved(all);
+    await createShare(SAMPLE, "Doctor", all);
+    setMsg("▶ Judge Demo done: 1) Sample vault encrypted with long demo password " + DEMO_PASSWORD + ". 2) All 4 fixed questions approved by user. 3) Answer encrypted with a one-time key in the share link — open the link: Doctor sees Yes/No only, no password. 4) Mock device signature shown. Lock the vault to hide everything.");
     document.getElementById("share")?.scrollIntoView({ behavior: "smooth" });
   }
-  function revoke(id: string) { const next = shares.map((s) => s.id === id ? { ...s, revoked: true } : s); setShares(next); localStorage.setItem("sealed_health_shares", JSON.stringify(next)); if (lastShare?.id === id) setLastShare({ ...lastShare, revoked: true }); logAudit("Health share revoked"); setMsg("🚫 Health share revoked. Recipient permission is cancelled on this device registry."); }
+  function revoke(id: string) {
+    const next = shares.map((s) => s.id === id ? { ...s, revoked: true } : s);
+    setShares(next); localStorage.setItem("sealed_health_shares", JSON.stringify(next));
+    if (lastShare?.id === id) setLastShare({ ...lastShare, revoked: true });
+    logAudit("Health share revoked");
+    setMsg("🚫 Share marked revoked on this device. Note: a link already sent can still be opened until expiry — short expiry limits this; production needs a revocation registry checked by the recipient view.");
+  }
   const shareStatus = (s: Share) => s.revoked ? "REVOKED" : Date.now() > s.expiry ? "EXPIRED" : "ACTIVE";
+
   return (
     <>
+      {shareView && (
+        <section className="card" id="share-view">
+          <span className="pill" style={{ background: "#dbeafe", color: "#1e40af" }}>📩 Shared answer — recipient view</span>
+          <h2>Yes/No answer shared with you</h2>
+          {"error" in shareView ? <div className="bad"><b>{shareView.error}</b></div> : (
+            <>
+              <p className="note">This answer was encrypted separately with a one-time key in the link. You did <b>not</b> need the owner&apos;s vault password, and no raw health data is in this link.</p>
+              {(shareView.expired || shareView.revoked || !shareView.signatureValid) && (
+                <div className="bad"><b>{!shareView.signatureValid ? "❌ Signature INVALID — answer may have been changed. Do not trust it." : shareView.revoked ? "🚫 This share was revoked by the owner." : "⌛ This share has expired."}</b></div>
+              )}
+              <p>{shareView.payload.answers.map((a) => <span key={a.id} className="pill" style={{ background: a.result ? "#d1fae5" : "#fee2e2", color: a.result ? "#065f46" : "#7a271a" }}>{a.label}: {a.result ? "YES" : "NO"}</span>)}</p>
+              <p className="note">
+                For: <b>{shareView.payload.recipient}</b> · Expires: {new Date(shareView.payload.expiry).toLocaleString()}<br />
+                Mock device signature: <b>{shareView.signatureValid ? "✅ VALID" : "❌ INVALID"}</b> · Device fingerprint: {shareView.payload.deviceFingerprint}<br />
+                <b>Mock device signature — demo only, real device/issuer signing is roadmap.</b> In production the wearable or issuer signs measurements at the source, so typed-in numbers cannot be passed off as device data.
+              </p>
+            </>
+          )}
+          <button className="btn ghost" onClick={() => { history.replaceState(null, "", window.location.pathname); setShareView(null); }}>Close shared answer</button>
+        </section>
+      )}
+
       <section className="card" id="vault">
         <span className="pill" style={{ background: "#d1fae5", color: "#065f46" }}>❤️ Health Data Sovereignty</span>
         <h2>Your health data. Your permission.</h2>
-        <p className="note">Longevity Month data — movement, sleep, HRV, glucose, weight — encrypted on <b>your device</b> (PBKDF2 + AES-GCM, same as Sealed vault). Share only Yes/No claims or fields you permit, for a limited time, revoke anytime. <b>Sample data is clearly labeled demo data.</b></p>
-        <button className="btn green demo-cta" onClick={judgeDemo}>▶ Judge Demo — 60 seconds, one tap</button><p className="small">One tap: sample vault → Doctor share (claims only) → research bucket. Demo password: demo1234. Sample data is labeled demo data.</p>{msg && <div className="ok" style={{ marginBottom: 14 }}><b>{msg}</b></div>}
+        <p className="note">Longevity Month data — movement, sleep, HRV, glucose, weight — encrypted on <b>your device</b> with browser Web Crypto (PBKDF2 + AES-GCM). It <b>can&apos;t be read without your password</b>. Share only approved Yes/No answers, for a limited time. <b>Sample data is clearly labeled demo data.</b></p>
+        <button className="btn green demo-cta" onClick={judgeDemo}>▶ Judge Demo — 60 seconds, one tap</button>
+        <p className="small">One tap: sample vault → approve 4 fixed questions → encrypted answer link for Doctor. Demo password: <b>{DEMO_PASSWORD}</b>. Sample data is labeled demo data.</p>
+        {msg && <div className="ok" style={{ marginBottom: 14 }}><b>{msg}</b></div>}
         {!daysState ? (
           <>
-            <div className="warn"><b>🔒 Health vault {exists ? "exists and is locked" : "not created yet"}.</b><p className="note" style={{ margin: "8px 0 0" }}>Raw sleep / steps / HRV / glucose / weight are hidden. {exists ? "Enter password to unlock." : "Create it with labeled sample Longevity Month data to demo."}</p></div>
-            <label>Health vault password</label>
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Demo password: demo1234" />
+            <div className="warn"><b>🔒 Health vault {exists ? "exists and is locked" : "not created yet"}.</b><p className="note" style={{ margin: "8px 0 0" }}>Raw sleep / steps / HRV / glucose / weight are hidden. {exists ? "Enter your password to unlock." : "Create it with labeled sample Longevity Month data to demo."}</p></div>
+            <label>Health vault password (minimum 12 characters for a new vault)</label>
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={"Demo password: " + DEMO_PASSWORD} autoComplete="new-password" />
+            <div style={{ background: "#e2e0f0", borderRadius: 999, height: 12, overflow: "hidden", marginTop: 10 }} aria-label="Password strength">
+              <div style={{ width: strength.pct + "%", height: "100%", background: password.length < 12 ? "#d92d20" : strength.score >= 4 ? "#12805c" : "#f59e0b", transition: "width .2s" }} />
+            </div>
+            <p className="small">Password strength: <b>{strength.label}</b>. A short password like a name or date can be guessed — use a long passphrase. The password is never stored or sent anywhere.</p>
+            <div className="warn">
+              <b>⚠️ Forgotten password = lost data.</b>
+              <p className="note" style={{ margin: "8px 0" }}>Your data can&apos;t be read without your password. There is no reset and no backdoor — if you forget it, the vault and any backup cannot be opened. Export an encrypted backup and keep your password safe.</p>
+              <label style={{ display: "flex", gap: 10, alignItems: "flex-start", fontSize: 16, color: "#7a3a00" }}>
+                <input type="checkbox" style={{ width: 22, height: 22, marginTop: 2 }} checked={ackLost} onChange={(e) => setAckLost(e.target.checked)} />
+                <span>I understand: forgotten password means lost data.</span>
+              </label>
+            </div>
             {exists ? <button className="btn green" onClick={unlock}>Unlock health vault</button> : <button className="btn green" onClick={createSample}>Create health vault with sample data</button>}
-            {exists && <button className="btn ghost" onClick={createSample}>Reset with sample data</button>}
+            {exists && <button className="btn ghost" onClick={createSample}>Reset with sample data (new long password)</button>}
           </>
         ) : (
           <>
@@ -205,34 +390,49 @@ export default function HealthModule() {
             <button className="btn ghost" onClick={downloadSampleCsv}>Download sample CSV</button>
           </>
         )}
-        {cipher && <><h3>Stored ciphertext only — server/company sees this</h3><div className="mono">{cipher.slice(0, 420)}…</div></>}
+        <h3>💾 Encrypted backup — make it back</h3>
+        <p className="note">Download an encrypted backup file, then import it on this or another device and unlock with your password to restore. The backup file can&apos;t be read without your password — forgotten password still means lost data.</p>
+        <button className="btn ghost" onClick={exportBackup}>Export encrypted backup</button>
+        <label>Import encrypted backup</label>
+        <input type="file" accept=".json,application/json" onChange={(e) => { const f = e.target.files?.[0]; if (f) importBackup(f); e.target.value = ""; }} />
+        {cipher && <><h3>Stored AES-GCM ciphertext only</h3><p className="small">Web Crypto PBKDF2 (120,000 rounds) + AES-GCM-256. This is what is stored — it can&apos;t be read without your password.</p><div className="mono">{cipher.slice(0, 420)}…</div></>}
       </section>
 
       {daysState && (
         <section className="card" id="share">
           <h2>🛡️ Permission sharing — Doctor / Research / Family / Insurer</h2>
-          <p className="note">Recipient always gets <b>Yes/No claims only</b>: Slept 7h+, Steps 8,000+, HRV healthy, Glucose in range. Raw fields are included <b>only if you tick them</b>. Set expiry, revoke anytime.</p>
+          <p className="note">Only <b>fixed questions</b> can be answered, and you must <b>approve each question yourself</b>. There are no custom thresholds: asking “over 7 hours?” then “over 7.5 hours?” would narrow down your real sleep value, so repeated custom questions are not offered. The answer is encrypted with a <b>new one-time key in the share link</b> — the recipient never needs your vault password, and no raw fields are included.</p>
           <label>Share with</label>
           <select value={recipientState} onChange={(e) => setRecipient(e.target.value)}><option>Doctor</option><option>Research</option><option>Family</option><option>Insurer</option></select>
-          <label>Permit raw fields (unticked = hidden)</label>
+          <label>Approve fixed questions (tick each one you allow)</label>
           <div className="grid">
-            {FIELDS.map((f) => <button type="button" key={f.id} className="scenario" style={{ textAlign: "left", border: fieldsState.includes(f.id) ? "3px solid #12805c" : undefined }} onClick={() => toggleField(f.id)}><b>{fieldsState.includes(f.id) ? "✅ Permit " : "🔒 Hide "}{f.label}</b><p className="small">{fieldsState.includes(f.id) ? "Latest + 7-day average will be in share card." : "Raw value stays on your device."}</p></button>)}
+            {FIXED_QUESTIONS.map((q) => (
+              <button type="button" key={q.id} className="scenario" style={{ textAlign: "left", border: approved.includes(q.id) ? "3px solid #12805c" : undefined }} onClick={() => toggleQuestion(q.id)}>
+                <b>{approved.includes(q.id) ? "✅ Approved: " : "⬜ Approve: "}{q.label}</b>
+                <p className="small">Answer will be: <b>{q.test(daysState) ? "YES" : "NO"}</b>. {approved.includes(q.id) ? "This answer will be in the encrypted link." : "Not shared unless you tick it."}</p>
+              </button>
+            ))}
           </div>
           <label>Permission expiry</label>
           <select value={expiryH} onChange={(e) => setExpiryH(Number(e.target.value))}><option value={1}>1 hour</option><option value={24}>24 hours</option><option value={168}>7 days</option><option value={720}>30 days</option></select>
-          <button className="btn green" onClick={() => createShare()}>Create permission share + QR</button>
+          <button className="btn green" onClick={() => createShare()}>Create encrypted answer link + QR</button>
           {lastShare && (
             <div className="qrbox">
-              <h3>❤️ Health share card — for {lastShare.recipient} · {shareStatus(lastShare)}</h3>
-              {qr && /* eslint-disable-next-line @next/next/no-img-element */ <img src={qr} alt="QR code for Sealed health share card" width={240} height={240} />}
-              <p>{lastShare.claims.map((c) => <span key={c.label} className="pill" style={{ background: c.result ? "#d1fae5" : "#fee2e2", color: c.result ? "#065f46" : "#7a271a" }}>{c.label}: {c.result ? "YES" : "NO"}</span>)}</p>
-              <p className="note">Permitted raw: <b>{Object.keys(lastShare.permittedRaw).length ? JSON.stringify(lastShare.permittedRaw) : "none — claims only"}</b><br />Hidden raw: <b>{lastShare.hidden.join(", ") || "none"}</b><br />Expires: {new Date(lastShare.expiry).toLocaleString()} · Hash: {lastShare.hash.slice(0, 16)}…</p>
+              <h3>❤️ Encrypted answer — for {lastShare.recipient} · {shareStatus(lastShare)}</h3>
+              {qr && /* eslint-disable-next-line @next/next/no-img-element */ <img src={qr} alt="QR code for encrypted Sealed Health answer link" width={260} height={260} />}
+              <p>{lastShare.claims.map((c) => <span key={c.id} className="pill" style={{ background: c.result ? "#d1fae5" : "#fee2e2", color: c.result ? "#065f46" : "#7a271a" }}>{c.label}: {c.result ? "YES" : "NO"}</span>)}</p>
+              <p className="note">Mock device signature included · Device fingerprint: {lastShare.deviceFingerprint}<br /><b>Mock device signature — demo only, real device/issuer signing is roadmap.</b><br />Expires: {new Date(lastShare.expiry).toLocaleString()} · Anyone with the full link can open the answer until expiry — send it privately. Your vault password is not in the link.</p>
+              {lastShare.link && <>
+                <div className="mono">{lastShare.link}</div>
+                <button className="btn" onClick={() => { navigator.clipboard?.writeText(lastShare.link || ""); setMsg("✅ Share link copied. Send it privately to " + lastShare.recipient + "."); }}>Copy share link</button>
+                <a className="btn ghost" href={lastShare.link} target="_blank" rel="noreferrer">Open as recipient</a>
+              </>}
               {!lastShare.revoked && <button className="btn red" onClick={() => revoke(lastShare.id)}>Revoke this share</button>}
             </div>
           )}
           <h3>Your health shares ({shares.length})</h3>
           {shares.length === 0 && <p className="note">No shares yet.</p>}
-          {shares.map((s) => <div className="row" key={s.id}><div><span className="pill">{shareStatus(s)}</span><b>{s.recipient}</b><div className="small">Permitted: {s.fields.join(", ") || "claims only"} · Hidden: {s.hidden.join(", ") || "none"} · Expires {new Date(s.expiry).toLocaleString()}</div></div>{!s.revoked && <button className="btn red" onClick={() => revoke(s.id)}>Revoke</button>}</div>)}
+          {shares.map((s) => <div className="row" key={s.id}><div><span className="pill">{shareStatus(s)}</span><b>{s.recipient}</b><div className="small">Approved questions: {s.claims.map((c) => c.label).join("; ") || "none"} · Expires {new Date(s.expiry).toLocaleString()}</div></div>{!s.revoked && <button className="btn red" onClick={() => revoke(s.id)}>Revoke</button>}</div>)}
         </section>
       )}
 
