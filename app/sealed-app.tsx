@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
+import HealthModule from "./health-module";
 
 type Profile = { name: string; dob: string; state: string; city: string; income: number; student: boolean; medicineTaken: boolean; healthNote: string };
 type IssuerId = "bank" | "college" | "govt";
@@ -95,7 +96,7 @@ const CLAIMS = [
   { id: "bank", label: "Bank check: Income above ₹50,000/month AND Age 18+", raw: (p: Profile) => String(p.income) + "|" + p.dob, check: (p: Profile) => p.income > 50000 && age(p.dob) >= 18, hidden: "Salary slip, bank statement, account number, exact income, exact date of birth" },
 ];
 
-export type Portal = "home" | "user" | "verifier" | "issuer" | "demo";
+export type Portal = "home" | "user" | "verifier" | "issuer" | "demo" | "health";
 export default function SealedApp({ initialTab = "demo", portal = "home" }: { initialTab?: string; portal?: Portal }) {
   const [lang, setLang] = useState<"en" | "th">("en");
   const [tab, setTab] = useState(initialTab);
@@ -524,6 +525,7 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
           <a className={portal === "user" ? "on" : ""} href="/user">👤 User</a>
           <a className={portal === "verifier" ? "on" : ""} href="/verifier">🏪 Verifier</a>
           <a className={portal === "issuer" ? "on" : ""} href="/issuer">🏛️ Issuer</a>
+          <a className={portal === "health" ? "on" : ""} href="/health">❤️ Health</a>
           <a className={portal === "demo" ? "on" : ""} href="/demo">▶ Demo</a>
         </nav>
         <div className="lang">
@@ -533,9 +535,9 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
       </header>
       {portal !== "home" && (
         <section className={"portal-header portal-header-" + portal}>
-          <span className="badge">{portal === "user" ? "👤 User Portal · /user" : portal === "verifier" ? "🏪 Verifier Portal · /verifier" : portal === "issuer" ? "🏛️ Issuer Portal · /issuer" : "▶ Judge Demo · /demo"}</span>
-          <h1 className="portal-title">{portal === "user" ? "Your vault. Your proof." : portal === "verifier" ? "Scan. See VALID. Nothing else." : portal === "issuer" ? "Check once. Sign it." : "Sealed in 60 seconds"}</h1>
-          <p className="sub">{portal === "user" ? "Store data encrypted on your phone and create a one-time QR proof. Raw documents never leave your device." : portal === "verifier" ? "Shop, bank or landlord: show your 4-digit code, scan the QR, see only Yes/No. You never see the document." : portal === "issuer" ? "Bank, college or government: check the real document once and sign a credential. After that, user proves without showing it again." : "One tap runs all 3 portals: issuer signs, user proves, verifier checks — and sharing the Yes fails."}</p>
+          <span className="badge">{portal === "user" ? "👤 User Portal · /user" : portal === "verifier" ? "🏪 Verifier Portal · /verifier" : portal === "issuer" ? "🏛️ Issuer Portal · /issuer" : portal === "health" ? "❤️ Health Data Sovereignty · /health" : "▶ Judge Demo · /demo"}</span>
+          <h1 className="portal-title">{portal === "user" ? "Your vault. Your proof." : portal === "verifier" ? "Scan. See VALID. Nothing else." : portal === "issuer" ? "Check once. Sign it." : portal === "health" ? "Your health data. Your permission." : "Sealed in 60 seconds"}</h1>
+          <p className="sub">{portal === "user" ? "Store data encrypted on your phone and create a one-time QR proof. Raw documents never leave your device." : portal === "verifier" ? "Shop, bank or landlord: show your 4-digit code, scan the QR, see only Yes/No. You never see the document." : portal === "issuer" ? "Bank, college or government: check the real document once and sign a credential. After that, user proves without showing it again." : portal === "health" ? "Sleep, steps, HRV, glucose and weight encrypted on your device. Share Yes/No claims with doctor, research, family or insurer — raw data only if you permit it." : "One tap runs all 3 portals: issuer signs, user proves, verifier checks — and sharing the Yes fails."}</p>
         </section>
       )}
       {portal === "home" && (
@@ -543,7 +545,7 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
         <span className="badge">🔐 SEALED · {t.badge}</span>
         <h1>{t.title}</h1>
         <p className="sub">{t.sub}</p>
-        <h2 className="portal-heading">Choose your portal — 3 separate portals, one demo website</h2>
+        <h2 className="portal-heading">Choose your portal — separate portals, one demo website</h2>
         <p className="note" style={{ marginTop: 0 }}>In real life these are separate: user phone app, verifier screen, issuer dashboard. Here all 3 are in one website so judges can see the full flow on one laptop.</p>
         <div className="portals">
           <article className={"portal portal-user" + (portalOf(tab) === "user" ? " active" : "")}>
@@ -575,6 +577,16 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
             <p className="portal-never"><b>You never see:</b> where or when the user later proves — proofs are made on the user phone.</p>
             <div className="portal-actions">
               <button className="btn portal-btn issuer-btn" onClick={() => openPortal("/issuer")}>🏛️ Open Issuer Portal</button>
+            </div>
+          </article>
+          <article className="portal" style={{ borderColor: "#6ee7b7", background: "linear-gradient(180deg,#fff,#ecfdf5)" }}>
+            <div className="portal-icon" aria-hidden="true">❤️</div>
+            <h3>Health Data Sovereignty</h3>
+            <p className="portal-who"><b>Who:</b> anyone in Longevity Month with sleep, movement, HRV, glucose data.</p>
+            <p className="portal-do"><b>You do:</b> store encrypted, permit doctor / research / family / insurer, revoke anytime.</p>
+            <p className="portal-never"><b>Never shared:</b> raw health data — only Yes/No claims, unless you permit a field.</p>
+            <div className="portal-actions">
+              <button className="btn green portal-btn" onClick={() => openPortal("/health")}>❤️ Open Health Portal</button>
             </div>
           </article>
         </div>
@@ -939,8 +951,10 @@ export default function SealedApp({ initialTab = "demo", portal = "home" }: { in
         </section>
       )}
 
+      {tab === "health" && <HealthModule />}
+
       <footer className="footnav">
-        <a href="/">🏠 Home</a><a href="/user">👤 User Portal</a><a href="/verifier">🏪 Verifier Portal</a><a href="/issuer">🏛️ Issuer Portal</a><a href="/demo">▶ Judge Demo</a>
+        <a href="/">🏠 Home</a><a href="/user">👤 User Portal</a><a href="/verifier">🏪 Verifier Portal</a><a href="/issuer">🏛️ Issuer Portal</a><a href="/health">❤️ Health</a><a href="/demo">▶ Judge Demo</a>
       </footer>
       <p className="small" style={{ textAlign: "center" }}>Sealed · ETHChiangmai & Longevity Hackathon 2026 · Privacy & Data Sovereignty · Demo data is clearly labeled · No backend, no keys, data stays on device</p>
     </main>

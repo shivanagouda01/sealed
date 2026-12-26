@@ -186,3 +186,13 @@ with its protection, and the Verifier Dashboard counts blocked fraud alerts
 Honest limits: PIN + phone together can still prove as you (like a bank app);
 revocation/used lists are local in this prototype; demo issuers simulate the
 document check.
+
+## Health Data Sovereignty (/health)
+
+Longevity Month health data (sleep, steps, HRV, glucose, weight) encrypted on
+device with PBKDF2 + AES-GCM; sample data clearly labeled. Add/edit days,
+lock/unlock. Permission sharing to Doctor / Research / Family / Insurer:
+Yes/No claims (Slept 7h+, Steps 8,000+, HRV healthy, Glucose in range) plus
+only raw fields the user permits, with expiry, QR share card and revoke.
+Research comparison uses bucket (range label) only vs demo group average —
+raw data never leaves the device. Honest prototype, no medical diagnosis.
