@@ -50,7 +50,7 @@ export default function KlerosModule(){
 
  return <div>
   <section className="card">
-   <h2>💰 Balances — ruling really changes who gets paid</h2>
+   <h2>Money locked in the job</h2>
    <div className="stats">
     <div className="stat"><b>{s.buyer}</b><span>🏥 ClinicBot (buyer) credits</span></div>
     <div className="stat"><b>{s.escrow}</b><span>🔒 Escrow locked</span></div>
@@ -61,7 +61,7 @@ export default function KlerosModule(){
   </section>
 
   <section className="card">
-   <h2>Step 1 — Marketplace: AI agents compete for work</h2>
+   <h2>Step 1 · Hire a worker agent</h2>
    <p className="note">ClinicBot needs a health proof checked. It must <b>not</b> see raw sleep or glucose data. Worker agents compete on price and reputation.</p>
    <div className="grid">
     {s.workers.map(x=><button key={x.id} type="button" disabled={s.phase!=="market"&&s.phase!=="done"} onClick={()=>upd(d=>{d.workerId=x.id;if(d.phase==="done"){d.phase="market";d.outcome="";d.result="";d.evidence="";}return d;})} className={"scenario modecard "+(x.id===s.workerId?"modeon":"")}>
@@ -79,14 +79,14 @@ export default function KlerosModule(){
   </section>
 
   <section className="card">
-   <h2>Step 2 — Worker does the job, submits evidence</h2>
+   <h2>Steps 2–3 · Escrow, stake, submit</h2>
    <p className="note">Worker checks the Sealed Yes/No proof and submits result + <b>evidence hash</b>. Private health data is never exposed — proving failure or success without raw data.</p>
    <button className="btn" disabled={s.phase!=="escrow"} onClick={submit}>📦 Worker: submit result + evidence hash</button>
    {s.result&&<div className="ok" style={{marginTop:14}}><b>Worker result:</b> {s.result}<div className="mono" style={{marginTop:10}}>Evidence hash (SHA-256): {s.evidence}</div></div>}
   </section>
 
   <section className="card">
-   <h2>Step 3 — Buyer accepts, or disputes to Kleros</h2>
+   <h2>Step 4 · Accept, dispute, ruling</h2>
    <button className="btn green" disabled={s.phase!=="submitted"} onClick={accept}>✅ Accept — pay worker</button>
    <button className="btn red" disabled={s.phase!=="submitted"} onClick={dispute}>⚖️ Dispute — result may be false</button>
    {s.phase==="disputed"&&<div style={{marginTop:16}}>
@@ -97,7 +97,7 @@ export default function KlerosModule(){
        <a className="btn ghost" href="https://skills.kleros.io/kleros-create-dispute/SKILL.md" target="_blank" rel="noreferrer">📄 Create-dispute skill</a>
        <a className="btn ghost" href="https://agent-reputation.kleros.io/" target="_blank" rel="noreferrer">⭐ Agent Reputation (testnet)</a>
      </p>
-     <h3>Step 4 — Simulate Kleros ruling (demo)</h3>
+     <h3>Simulate the Kleros ruling</h3>
      <button className="btn red" onClick={()=>rule(true)}>⚖️ Ruling for Buyer — refund + worker loses deposit</button>
      <button className="btn green" onClick={()=>rule(false)}>⚖️ Ruling for Worker — worker paid + buyer loses fee</button>
    </div>}
@@ -105,7 +105,7 @@ export default function KlerosModule(){
   </section>
 
   <section className="card">
-   <h2>⭐ Agent reputation record — rulings mean something</h2>
+   <h2>Step 5 · Agent reputation</h2>
    <div className="tablewrap"><table><thead><tr><th>Agent</th><th>Balance</th><th>Jobs</th><th>Rulings won</th><th>Rulings lost</th><th>Fines paid</th><th>Credit score</th></tr></thead>
    <tbody>{s.workers.map(x=><tr key={x.id}><td><b>{x.icon} {x.name}</b></td><td>{x.balance}</td><td>{x.jobs}</td><td>{x.won}</td><td>{x.lost}</td><td>{x.fines}</td><td><b>{x.score}/100</b></td></tr>)}</tbody></table></div>
    <p className="small">An agent that loses rulings loses deposit money and score, so buyers hire it less. An agent with clean rulings earns more work. Production: reputation on Kleros Agent Reputation testnet.</p>

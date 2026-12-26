@@ -343,8 +343,8 @@ export default function HealthModule() {
 
       <section className="card" id="vault">
         <span className="pill" style={{ background: "#d1fae5", color: "#065f46" }}>❤️ Health Data Sovereignty</span>
-        <h2>Your health data. Your permission.</h2>
-        <p className="note">Longevity Month data — movement, sleep, HRV, glucose, weight — encrypted on <b>your device</b> with browser Web Crypto (PBKDF2 + AES-GCM). It <b>can&apos;t be read without your password</b>. Share only approved Yes/No answers, for a limited time. <b>Sample data is clearly labeled demo data.</b></p>
+        <h2>Steps 1–2 · Import and encrypt</h2>
+        <p className="note">Import sleep, steps, HRV, glucose and weight. Data is encrypted on <b>this device</b> and can&apos;t be read without your password. <b>Sample data is labeled.</b></p>
         <button className="btn green demo-cta" onClick={judgeDemo}>▶ Judge Demo — 60 seconds, one tap</button>
         <p className="small">One tap: sample vault → approve 4 fixed questions → encrypted answer link for Doctor. Demo password: <b>{DEMO_PASSWORD}</b>. Sample data is labeled demo data.</p>
         {msg && <div className="ok" style={{ marginBottom: 14 }}><b>{msg}</b></div>}
@@ -400,7 +400,7 @@ export default function HealthModule() {
 
       {daysState && (
         <section className="card" id="share">
-          <h2>🛡️ Permission sharing — Doctor / Research / Family / Insurer</h2>
+          <h2>Steps 3–4 · Approve questions, share with doctor</h2>
           <p className="note">Only <b>fixed questions</b> can be answered, and you must <b>approve each question yourself</b>. There are no custom thresholds: asking “over 7 hours?” then “over 7.5 hours?” would narrow down your real sleep value, so repeated custom questions are not offered. The answer is encrypted with a <b>new one-time key in the share link</b> — the recipient never needs your vault password, and no raw fields are included.</p>
           <label>Share with</label>
           <select value={recipientState} onChange={(e) => setRecipient(e.target.value)}><option>Doctor</option><option>Research</option><option>Family</option><option>Insurer</option></select>
@@ -437,7 +437,7 @@ export default function HealthModule() {
       )}
 
       <section className="card" id="audit">
-        <h2>🧾 Audit log — every share, on your device</h2>
+        <h2>🧾 Audit log</h2>
         <p className="note">You can see who got permission, when it expires, and revoke it. Audit stays on this device; no company tracking.</p>
         {audit.length === 0 && <p className="note">No events yet. Run Judge Demo or create a share.</p>}
         {audit.map((a, i) => <div className="row" key={i}><div><b>{a.event}</b><div className="small">{new Date(a.at).toLocaleString()}</div></div></div>)}
@@ -445,7 +445,7 @@ export default function HealthModule() {
 
       {daysState && (
         <section className="card" id="research">
-          <h2>🔬 Research comparison — bucket only, raw never leaves</h2>
+          <h2>Step 5 · Research bucket</h2>
           <p className="note">Join Longevity Month comparison/research without exposing raw data: only your <b>bucket</b> (range label) is compared with demo group average bucket, computed on your device.</p>
           <div className="grid">
             {(["sleep", "steps", "hrv", "glucose"] as FieldId[]).map((f) => {

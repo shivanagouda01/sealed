@@ -186,8 +186,8 @@ export default function MessageModule() {
       )}
 
       <section className="card" id="send">
-        <h2>✉️ Send a one-time sealed message</h2>
-        <p className="note"><b>Simple idea:</b> your message is locked (encrypted) in your browser. Only the person with the key can unlock (decrypt) it — once. The server never sees the message or the key: everything after <b>#</b> in the link stays in the browser and is not sent to any server. There is no server copy to leak.</p>
+        <h2>Send a one-time message</h2>
+        <p className="note">Follow Steps 1–4. The server never sees the message or key.</p>
 
         <label>Step 1 — Type your secret message</label>
         <textarea value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Type the message only one person should read once…" />
@@ -236,7 +236,7 @@ export default function MessageModule() {
       </section>
 
       <section className="card" id="receive">
-        <h2>📥 Received a sealed link?</h2>
+        <h2>Received a link?</h2>
         <p className="note">Just open the link — this page decrypts it. If the link did not open correctly, paste the full link here:</p>
         <label>Paste full sealed link</label>
         <input value={paste} onChange={(e) => { setPaste(e.target.value); setPasteError(""); }} placeholder="https://…/message#msg=…" />
