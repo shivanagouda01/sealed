@@ -4,7 +4,7 @@ import QRCode from "qrcode";
 
 type Profile = { name: string; dob: string; state: string; city: string; income: number; student: boolean; medicineTaken: boolean; healthNote: string };
 type ProofPayload = { v: number; id: string; claimId: string; claimLabel: string; result: boolean; expiry: number; issuedAt: number; nonce: string; commitment: string; hash: string; challenge?: string; holderHint?: string; oneTime?: boolean };
-type Issued = ProofPayload & { revoked: boolean };
+type Issued = ProofPayload & { revoked: boolean; used?: boolean };
 type Audit = { time: number; action: string; detail: string };
 type Verification = { time: number; status: string; claimLabel: string; proofId: string };
 const SCENARIOS = [
@@ -80,6 +80,7 @@ export default function Page() {
   const [lastProof, setLastProof] = useState<ProofPayload | null>(null);
   const [verifications, setVerifications] = useState<Verification[]>([]);
   const [scenarioTitle, setScenarioTitle] = useState("");
+  const [replacingVault, setReplacingVault] = useState(false);
 
   const t = lang === "th"
     ? { badge: "แทร็ก Privacy & Data Sovereignty", title: "พิสูจน์ โดยไม่เปิดเผย", sub: "เก็บข้อมูลส่วนตัวแบบเข้ารหัสในเครื่องของคุณ แชร์เฉพาะข้อพิสูจน์เดียว เช่น อายุ 18+ โดยไม่เปิดเผยวันเกิดจริง", demo: "โหมดสาธิตสำหรับกรรมการ", vault: "ตู้นิรภัยของฉัน", create: "สร้างข้อพิสูจน์", verify: "ตรวจสอบข้อพิสูจน์" }
@@ -93,7 +94,7 @@ export default function Page() {
       setVerifierChallenge(ch);
       const v = localStorage.getItem("sealed_vault");
       if (v) { setVaultExists(true); setCipherPreview(JSON.parse(v).ct || ""); }
-      setIssued(JSON.parse(localStorage.getItem("sealed_issued") || "[]"));
+      const usedIds: string[] = JSON.parse(localStorage.getItem("sealed_used_proofs") || "[]"); setIssued((JSON.parse(localStorage.getItem("sealed_issued") || "[]") as Issued[]).map((i) => ({ ...i, used: i.used || usedIds.includes(i.id) })));
       setAudit(JSON.parse(localStorage.getItem("sealed_audit") || "[]"));
       setVerifications(JSON.parse(localStorage.getItem("sealed_verifications") || "[]"));
       const m = window.location.hash.match(/proof=([^&]+)/);
@@ -157,7 +158,7 @@ export default function Page() {
   async function createVault() {
     if (!password || password.length < 4) { setMsg("Set a vault password (at least 4 characters)."); return; }
     if (!form.name.trim()) { setMsg("Enter your name first."); return; }
-    await createVaultWith(form, password);
+    await createVaultWith(form, password); setReplacingVault(false);
     addAudit("Vault created", "Profile encrypted with AES-GCM on this device");
     setMsg("✅ Vault created and unlocked. Only ciphertext is stored — see preview below.");
   }
@@ -168,12 +169,12 @@ export default function Page() {
       const key = await deriveKey(password, b64ToBytes(stored.salt));
       const plain = await decryptText(key, stored.iv, stored.ct);
       const p = JSON.parse(plain) as Profile;
-      setVaultKey(key); setVaultSalt(stored.salt); setProfile(p); setForm(p); setCipherPreview(stored.ct);
+      setVaultKey(key); setVaultSalt(stored.salt); setProfile(p); setForm(p); setCipherPreview(stored.ct); setReplacingVault(false);
       addAudit("Vault unlocked", "Correct password on this device");
       setMsg("✅ Vault unlocked.");
     } catch { setMsg("❌ Wrong password. AES-GCM decryption failed — data stays sealed."); addAudit("Unlock failed", "Wrong password attempt"); }
   }
-  function lock() { setProfile(null); setVaultKey(null); setMsg("🔒 Vault locked. Raw data removed from screen."); addAudit("Vault locked", ""); }
+  function lock() { setProfile(null); setVaultKey(null); setForm(emptyProfile); setPassword(""); setAnonText(""); setAnonDecrypted(""); setReplacingVault(false); setMsg("🔒 Vault locked. Raw data removed from screen."); addAudit("Vault locked", ""); }
   async function saveProfile() {
     if (!vaultKey || !vaultSalt) return;
     const enc = await encryptText(vaultKey, JSON.stringify(form));
@@ -205,10 +206,11 @@ export default function Page() {
       return;
     }
     setCodeError("");
-    const { text } = await issueProofFor(profile, claimId, expiryMin, undefined, challengeInput.trim());
-    setProofText(text); setVerifyInput(text);
+    const usedChallenge = challengeInput.trim();
+    const { text } = await issueProofFor(profile, claimId, expiryMin, undefined, usedChallenge);
+    setProofText(text); setVerifyInput(text); setVerifyResult(null); setChallengeInput("");
     addAudit("Proof created", CLAIMS.find((c) => c.id === claimId)?.label || claimId);
-    setMsg("✅ One-time proof created for verifier challenge " + challengeInput.trim() + ". It works once, for this verifier, before expiry — sharing it to a friend will fail.");
+    setMsg("✅ One-time proof created for verifier challenge " + usedChallenge + ". It works once, for this verifier, before expiry — sharing it to a friend will fail. Challenge box cleared — enter a fresh code for the next proof.");
   }
 
   async function verifyProofText(text: string, baseIssued?: Issued[]) {
@@ -229,6 +231,8 @@ export default function Page() {
       else if (!payload.result) status = "VALID PROOF, CLAIM IS NO";
       if (status.startsWith("VALID") && payload.oneTime) {
         localStorage.setItem("sealed_used_proofs", JSON.stringify([payload.id, ...usedProofIds()].slice(0, 200)));
+        const reg: Issued[] = JSON.parse(localStorage.getItem("sealed_issued") || "[]");
+        saveIssued(reg.map((i) => (i.id === payload.id ? { ...i, used: true } : i)));
         rotateChallenge();
       }
       return { status, payload };
@@ -276,6 +280,7 @@ export default function Page() {
     setDemoStep(4);
     addAudit("Demo proof verified", r.status, a);
     setMsg("✅ Demo complete: Verifier saw Age 18+ = YES, DOB never shared. Sharing test: same proof verified again → " + again.status + ". A friend cannot reuse your Yes.");
+    setChallengeInput("");
     setTab("demo");
   }
 
@@ -283,7 +288,7 @@ export default function Page() {
     setScenarioTitle(sc.title); setClaimId(sc.id); setTab("demo");
     await createVaultWith(sampleProfile, "demo1234"); setPassword("demo1234");
     const scChallenge = rotateChallenge(); setChallengeInput(scChallenge);
-    const { text } = await issueProofFor(sampleProfile, sc.id, (sc.id === "age18" || sc.id === "student") ? 2 : 10, [], scChallenge);
+    const { text } = await issueProofFor(sampleProfile, sc.id, (sc.id === "age18" || sc.id === "student" || sc.id === "bank") ? 2 : 10, [], scChallenge);
     setProofText(text); setVerifyInput(text);
     const fresh: Issued[] = JSON.parse(localStorage.getItem("sealed_issued") || "[]");
     const r = await verifyProofText(text, fresh);
@@ -291,6 +296,7 @@ export default function Page() {
     const again2 = await verifyProofText(text, fresh);
     setSecondCheck(again2); recordVerification(again2); setDemoStep(4);
     addAudit("Scenario demo", sc.title + " → " + r.status);
+    setChallengeInput("");
     setMsg("✅ " + sc.title + ": verifier saw only YES/NO. Hidden: " + sc.hides + ". One-time + challenge-bound: sharing this Yes to a friend → " + again2.status + ".");
   }
   const fieldsNotShared = issued.length * 7;
@@ -397,6 +403,9 @@ export default function Page() {
         <section className="card">
           <h2>🔐 My Vault</h2>
           <p className="note">Password → PBKDF2 key derivation → AES-GCM encryption. Only ciphertext is stored in localStorage on this device. No backend, no server copy.</p>
+          {vaultExists && !profile && !replacingVault ? (
+            <div className="warn"><b>🔒 Vault is locked.</b><p className="note" style={{ margin: "8px 0 0" }}>Your name, date of birth, income and other details are hidden — only ciphertext is stored. Enter your vault password below to unlock.</p></div>
+          ) : (
           <div className="grid">
             <div><label>Full name</label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Your name" /></div>
             <div><label>Date of birth</label><input type="date" value={form.dob} onChange={(e) => setForm({ ...form, dob: e.target.value })} /></div>
@@ -407,13 +416,23 @@ export default function Page() {
             <div><label>Medicine taken today?</label><select value={form.medicineTaken ? "yes" : "no"} onChange={(e) => setForm({ ...form, medicineTaken: e.target.value === "yes" })}><option value="yes">Yes</option><option value="no">No</option></select></div>
             <div><label>Private health note</label><input value={form.healthNote} onChange={(e) => setForm({ ...form, healthNote: e.target.value })} placeholder="Never shared in proofs" /></div>
           </div>
+          )}
           <label>Vault password</label>
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Demo password: demo1234" />
           <div>
-            <button className="btn" onClick={createVault}>Create encrypted vault</button>
-            <button className="btn ghost" onClick={unlock} disabled={!vaultExists}>Unlock vault</button>
-            {profile && <button className="btn ghost" onClick={saveProfile}>Save changes (re-encrypt)</button>}
-            {profile && <button className="btn red" onClick={lock}>Lock vault</button>}
+            {vaultExists && !profile && !replacingVault ? (
+              <>
+                <button className="btn green" onClick={unlock}>Unlock vault</button>
+                <button className="btn ghost" onClick={() => { setForm(emptyProfile); setPassword(""); setReplacingVault(true); }}>Create a new vault instead</button>
+              </>
+            ) : (
+              <>
+                <button className="btn" onClick={createVault}>Create encrypted vault</button>
+                <button className="btn ghost" onClick={unlock} disabled={!vaultExists}>Unlock vault</button>
+                {profile && <button className="btn ghost" onClick={saveProfile}>Save changes (re-encrypt)</button>}
+                {profile && <button className="btn red" onClick={lock}>Lock vault</button>}
+              </>
+            )}
           </div>
           <p className="note">Status: <b>{profile ? "🔓 Unlocked as " + profile.name + " · Age " + age(profile.dob) : vaultExists ? "🔒 Vault exists, locked" : "No vault yet"}</b></p>
           {cipherPreview && <><h3>Stored ciphertext preview — company/server sees only this</h3><div className="mono">{cipherPreview.slice(0, 520)}…</div></>}
@@ -433,8 +452,8 @@ export default function Page() {
           <p className="note">STEP 2 — Pick one fact. Proof contains only claim result (Yes/No), expiry, random nonce, and SHA-256 hash commitment. Raw value stays in your vault. <b>🏦 Bank claim</b> proves Income above ₹50,000/month AND Age 18+ together — no salary slip, no account number, no DOB.</p>
           <div className="warn"><b>Anti-sharing flow:</b> 1) Verifier opens Verify tab and shows their 4-digit code. 2) You enter that code in the big box above. 3) You create proof. 4) Verifier scans — VALID once. An old Yes shared to a friend has the wrong code and is already used, so it fails.</div>
           <label>Claim</label>
-          <select value={claimId} onChange={(e) => { setClaimId(e.target.value); if (e.target.value === "age18" || e.target.value === "student") setExpiryMin(2); }}>{CLAIMS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
-          <label>Expiry (age / student default: 2 minutes)</label>
+          <select value={claimId} onChange={(e) => { setClaimId(e.target.value); if (e.target.value === "age18" || e.target.value === "student" || e.target.value === "bank") setExpiryMin(2); }}>{CLAIMS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
+          <label>Expiry (age / student / bank default: 2 minutes)</label>
           <select value={expiryMin} onChange={(e) => setExpiryMin(Number(e.target.value))}><option value={2}>2 minutes — recommended</option><option value={10}>10 minutes</option><option value={60}>1 hour</option><option value={1440}>24 hours</option><option value={10080}>7 days</option></select>
           {lastProof && <p className="note">⏳ Current proof expires in <b>{countdown}</b> · Holder: <b>{lastProof.holderHint}</b> · Challenge: <b>{lastProof.challenge}</b> · One-time: <b>YES</b></p>}
           <p className="note">Will NOT reveal: <b>{claim.hidden}</b>. {profile ? "Your result: " + (claim.check(profile) ? "YES ✅" : "NO ❌") : "Unlock vault to create."}</p>
@@ -449,7 +468,7 @@ export default function Page() {
           <div className="qrbox"><p className="note" style={{ margin: 0 }}><b>🔢 Verifier code — tell user to enter this</b></p><p className="note" style={{ margin: "6px 0 0" }}>Shop / bank verifier: show these 4 digits to the person. They type it in <b>Create Proof tab → big box at top: “Enter verifier&apos;s 4-digit code”</b>, then create proof.</p><div style={{ fontSize: 64, fontWeight: 900, letterSpacing: 12 }}>{verifierChallenge || "----"}</div><button className="btn ghost" onClick={() => { rotateChallenge(); setMsg("New verifier challenge code generated. Old proofs will now fail with WRONG CHALLENGE."); }}>↻ New code</button><p className="small">Code changes automatically after every VALID proof, so an old Yes cannot be reused for the next person.</p></div>
           <p className="note">Verifier pastes / scans proof. They see only claim, Yes/No, holder hint, expiry and hash. One-time: second scan → ALREADY USED. Wrong challenge → INVALID. Tamper test: change one character → INVALID.</p>
           <label>Proof code</label>
-          <textarea value={verifyInput} onChange={(e) => setVerifyInput(e.target.value)} placeholder="SEALED1...." />
+          <textarea value={verifyInput} onChange={(e) => { setVerifyInput(e.target.value); setVerifyResult(null); }} placeholder="SEALED1...." />
           <button className="btn green" onClick={verify}>Verify proof</button>
           {verifyResult && (verifyResult.payload ? (
             <div className={verifyResult.status.startsWith("VALID") ? "ok" : verifyResult.status === "EXPIRED" || verifyResult.status === "REVOKED" ? "warn" : "bad"} style={{ marginTop: 16 }}>
@@ -473,7 +492,7 @@ export default function Page() {
           </div>
           {verifications.length === 0 && <p className="note">No verifications yet. Run demo or verify a proof.</p>}
           {verifications.slice(0, 10).map((v, i) => <div className="row" key={i}><div><span className="pill">{v.status}</span><b>{v.claimLabel}</b></div><span className="small">{new Date(v.time).toLocaleTimeString()}</span></div>)}
-          <button className="btn ghost" onClick={() => downloadFile("sealed-audit-log.json", JSON.stringify({ audit, verifications, issued: issued.map(({ id, claimLabel, result, expiry, revoked }) => ({ id, claimLabel, result, expiry, revoked })) }, null, 2), "application/json")}>⬇ Export audit log (JSON)</button>
+          <button className="btn ghost" onClick={() => downloadFile("sealed-audit-log.json", JSON.stringify({ audit, verifications, issued: issued.map(({ id, claimLabel, result, expiry, revoked, used }) => ({ id, claimLabel, result, expiry, revoked, used: !!used })) }, null, 2), "application/json")}>⬇ Export audit log (JSON)</button>
           <button className="btn ghost" onClick={() => downloadFile("sealed-audit-log.txt", audit.map((a) => new Date(a.time).toLocaleString() + "  " + a.action + "  " + a.detail).join("\n"))}>⬇ Export audit log (text)</button>
         </section>
       )}
@@ -525,7 +544,7 @@ export default function Page() {
           {issued.length === 0 && <p className="note">No proofs yet. Create one or run demo.</p>}
           {issued.map((i) => (
             <div className="row" key={i.id}>
-              <div><span className="pill">{i.revoked ? "REVOKED" : Date.now() > i.expiry ? "EXPIRED" : "ACTIVE"}</span><b>{i.claimLabel}: {i.result ? "YES" : "NO"}</b><div className="small">ID {i.id.slice(0, 10)} · Expires {new Date(i.expiry).toLocaleString()}</div></div>
+              <div><span className="pill">{i.revoked ? "REVOKED" : i.used ? "USED" : Date.now() > i.expiry ? "EXPIRED" : "ACTIVE"}</span><b>{i.claimLabel}: {i.result ? "YES" : "NO"}</b><div className="small">ID {i.id.slice(0, 10)} · Expires {new Date(i.expiry).toLocaleString()}</div></div>
               {!i.revoked && <button className="btn red" onClick={() => revoke(i.id)}>Revoke</button>}
             </div>
           ))}
@@ -551,7 +570,7 @@ export default function Page() {
         <section className="card">
           <h2>🎯 Threat Model — honest scope</h2>
           <div className="grid">
-            <div><h3>We protect from</h3><ul><li>Companies over-collecting KYC documents</li><li>Data leaks of stored document copies</li><li>Over-sharing: age check revealing full DOB + address</li><li>Proofs living forever — expiry + revoke</li><li><b>Sharing a Yes to a friend</b> — one-time use (second scan: ALREADY USED) + verifier 4-digit challenge (old Yes: WRONG CHALLENGE) + 2-minute expiry for age/student</li></ul></div>
+            <div><h3>We protect from</h3><ul><li>Companies over-collecting KYC documents</li><li>Data leaks of stored document copies</li><li>Over-sharing: age check revealing full DOB + address</li><li>Proofs living forever — expiry + revoke</li><li><b>Sharing a Yes to a friend</b> — one-time use (second scan: ALREADY USED) + verifier 4-digit challenge (old Yes: WRONG CHALLENGE) + 2-minute expiry for age/student/bank</li></ul></div>
             <div><h3>How it works</h3><ul><li>PBKDF2 password → AES-GCM vault on device</li><li>SHA-256 hash commitment + nonce per proof</li><li>Verifier sees Yes/No, expiry, hash only</li><li>Tampering breaks proof hash → INVALID</li></ul></div>
             <div><h3>What we do NOT claim</h3><ul><li>Not a full ZK-SNARK yet</li><li>Issuer trust / government ID verification is roadmap</li><li>Revocation registry is local in prototype</li><li>Full identity binding is roadmap: DID + biometric / issuer-signed credentials. Today: masked holder hint (first letter + device hash) + ask holder to unlock vault live</li><li>Roadmap: ZK proofs, DID credentials, on-chain revocation</li></ul></div>
           </div>
