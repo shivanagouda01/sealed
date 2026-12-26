@@ -42,6 +42,9 @@ export default function MessageModule() {
   const [link, setLink] = useState("");
   const [qr, setQr] = useState("");
   const [note, setNote] = useState("");
+  const [recipientError, setRecipientError] = useState("");
+  const [pasteError, setPasteError] = useState("");
+  const [sealedMode, setSealedMode] = useState<Mode>("link");
   const [incoming, setIncoming] = useState<Incoming | null>(null);
   const [incomingState, setIncomingState] = useState<"none" | "locked" | "shown" | "burned" | "expired" | "error">("none");
   const [shown, setShown] = useState("");
@@ -64,6 +67,7 @@ export default function MessageModule() {
   }
 
   async function openIncoming(inc: Incoming, keyOverride?: string) {
+    setRecipientError("");
     setIncoming(inc);
     if (!inc.id || usedIds().includes(inc.id)) { setIncomingState("burned"); return; }
     if (Date.now() > inc.expiry) { setIncomingState("expired"); return; }
@@ -78,10 +82,12 @@ export default function MessageModule() {
       // One-time: burn in this browser as soon as it is shown.
       markUsed(inc.id);
       setShown(payload.message);
+      setRecipientError("");
+      setEnterKey("");
       setIncomingState("shown");
     } catch {
       setIncomingState(inc.mode === "access" ? "locked" : "error");
-      setNote(inc.mode === "access" ? "❌ Wrong access key — message could not be decrypted. Try again." : "❌ This link could not be decrypted or was tampered with. No message is shown.");
+      setRecipientError(inc.mode === "access" ? "❌ Wrong access key — message could not be decrypted. Check the key the sender gave you and try again." : "❌ This link could not be decrypted or was tampered with. No message is shown.");
     }
   }
 
@@ -91,42 +97,61 @@ export default function MessageModule() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function create() {
+  async function create(override?: { text: string; mode: Mode; key?: string }): Promise<string> {
+    const text = override?.text ?? message;
+    const useMode = override?.mode ?? mode;
+    const useKey = override?.key ?? accessKey;
     setNote(""); setLink(""); setQr("");
-    if (!message.trim()) { setNote("✍️ Type a message first."); return; }
-    if (mode === "access" && accessKey.length < 8) { setNote("🔑 Access key must be at least 8 characters. Longer is safer — share it separately, not in the same chat as the link."); return; }
+    if (!text.trim()) { setNote("✍️ Step 1: type a message first."); return ""; }
+    if (useMode === "access" && useKey.length < 8) { setNote("🔑 Access key must be at least 8 characters. Longer is safer — share it separately, not in the same chat as the link."); return ""; }
     try {
       const payload: Payload = {
         v: 1, id: b64url(crypto.getRandomValues(new Uint8Array(9))),
-        message: message.trim(), createdAt: Date.now(),
-        expiry: Date.now() + expiryMin * 60000, mode,
+        message: text.trim(), createdAt: Date.now(),
+        expiry: Date.now() + expiryMin * 60000, mode: useMode,
       };
       let key: CryptoKey; let extra: string;
-      if (mode === "link") {
+      if (useMode === "link") {
         key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
         const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key));
         extra = "&key=" + b64url(raw);
       } else {
         const salt = crypto.getRandomValues(new Uint8Array(16));
-        key = await deriveKey(accessKey, salt);
+        key = await deriveKey(useKey, salt);
         extra = "&salt=" + b64url(salt);
       }
       const { iv, ct } = await encryptText(key, JSON.stringify(payload));
       const url = window.location.origin + "/message#msg=" + b64url(iv) + "." + b64url(ct)
-        + "&id=" + payload.id + "&exp=" + payload.expiry + "&mode=" + mode + extra;
+        + "&id=" + payload.id + "&exp=" + payload.expiry + "&mode=" + useMode + extra;
+      setSealedMode(useMode);
       setLink(url);
+      // Clear secrets from the sender form as soon as sealing succeeds.
+      setMessage(""); setAccessKey("");
       setQr(await QRCode.toDataURL(url, { width: 280, margin: 2 }));
-      setNote(mode === "link"
+      setNote(useMode === "link"
         ? "✅ Sealed. The one-time key is inside this link (after #), so send the link privately — anyone with the full link can open it once, before expiry."
         : "✅ Sealed with your access key. The key is NOT in the link — send the link and the access key separately (for example link on WhatsApp, key by call).");
+      return url;
     } catch {
       setNote("❌ Could not encrypt in this browser. Try a modern browser with Web Crypto.");
+      return "";
+    }
+  }
+
+  async function testItYourself() {
+    setRecipientError(""); setPasteError("");
+    const url = await create({ text: "✅ Test worked! This is a one-time sealed message. It opens once, then burns.", mode: "link" });
+    if (!url) return;
+    const inc = parseHash(url.slice(url.indexOf("#")));
+    if (inc) {
+      await openIncoming(inc);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   }
 
   function burn() {
     if (incoming) markUsed(incoming.id);
-    setShown(""); setEnterKey(""); setIncomingState("burned");
+    setShown(""); setEnterKey(""); setRecipientError(""); setIncomingState("burned");
     history.replaceState(null, "", window.location.pathname);
   }
 
@@ -134,14 +159,15 @@ export default function MessageModule() {
     <>
       {incomingState !== "none" && (
         <section className="card" id="open">
-          <span className="pill">📩 Sealed message — recipient view</span>
+          <span className="pill">📩 Recipient — Open link (one-time)</span>
           {incomingState === "locked" && (
             <>
               <h2 style={{ marginTop: 12 }}>🔒 Enter the access key</h2>
               <p className="note">This message is locked with an access key the sender set. The key is not in the link — ask the sender for it. It can be opened <b>once</b>, before {incoming ? new Date(incoming.expiry).toLocaleString() : ""}.</p>
-              <label>Access key</label>
-              <input type="password" value={enterKey} onChange={(e) => setEnterKey(e.target.value)} placeholder="Enter access key" autoComplete="off" />
-              <button className="btn green" onClick={() => incoming && void openIncoming(incoming, enterKey)}>🔓 Decrypt message (one-time)</button>
+              <label>Access key (hidden while typing)</label>
+              <input type="password" value={enterKey} onChange={(e) => { setEnterKey(e.target.value); setRecipientError(""); }} placeholder="Enter access key" autoComplete="off" />
+              {recipientError && <div className="bad" role="alert" style={{ marginTop: 12 }}>{recipientError}</div>}
+              <button className="btn green" onClick={() => incoming && void openIncoming(incoming, enterKey)}>🔓 Open link — decrypt message (one-time)</button>
             </>
           )}
           {incomingState === "shown" && (
@@ -154,8 +180,8 @@ export default function MessageModule() {
           )}
           {incomingState === "burned" && <div className="bad" style={{ marginTop: 14 }}><b>🔥 Already burned.</b><p className="note">This one-time message was already opened in this browser, or you burned it. It cannot be shown again here. Ask the sender to seal a new message.</p></div>}
           {incomingState === "expired" && <div className="bad" style={{ marginTop: 14 }}><b>⏳ Expired.</b><p className="note">This sealed message passed its expiry time and will not open. Ask the sender to seal a new one.</p></div>}
-          {incomingState === "error" && <div className="bad" style={{ marginTop: 14 }}><b>❌ Could not decrypt.</b><p className="note">The link is incomplete or was tampered with. AES-GCM decryption failed — no message is shown.</p></div>}
-          <button className="btn ghost" onClick={() => { history.replaceState(null, "", window.location.pathname); setIncomingState("none"); setShown(""); }}>Close</button>
+          {incomingState === "error" && <div className="bad" role="alert" style={{ marginTop: 14 }}><b>❌ Could not decrypt.</b><p className="note">{recipientError || "The link is incomplete or was tampered with. AES-GCM decryption failed — no message is shown."}</p></div>}
+          <button className="btn ghost" onClick={() => { history.replaceState(null, "", window.location.pathname); setIncomingState("none"); setShown(""); setRecipientError(""); setEnterKey(""); }}>Close</button>
         </section>
       )}
 
@@ -163,10 +189,10 @@ export default function MessageModule() {
         <h2>✉️ Send a one-time sealed message</h2>
         <p className="note"><b>Simple idea:</b> your message is locked (encrypted) in your browser. Only the person with the key can unlock (decrypt) it — once. The server never sees the message or the key: everything after <b>#</b> in the link stays in the browser and is not sent to any server. There is no server copy to leak.</p>
 
-        <label>Your secret message</label>
+        <label>Step 1 — Type your secret message</label>
         <textarea value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Type the message only one person should read once…" />
 
-        <label>How should the other person unlock it?</label>
+        <label>Step 2 — Choose how the other person unlocks it</label>
         <div className="grid">
           <button type="button" className={"scenario modecard" + (mode === "link" ? " modeon" : "")} onClick={() => setMode("link")}>
             <b>🔗 Key inside the link (easy)</b>
@@ -185,23 +211,25 @@ export default function MessageModule() {
           </>
         )}
 
-        <label>Expiry — link stops opening after</label>
+        <label>Step 3 — Choose expiry, then seal</label>
         <select value={expiryMin} onChange={(e) => setExpiryMin(Number(e.target.value))}>
           <option value={10}>10 minutes</option>
           <option value={60}>1 hour</option>
           <option value={1440}>24 hours</option>
         </select>
 
-        <button className="btn" onClick={() => void create()}>🔐 Seal message (encrypt)</button>
+        <button className="btn" onClick={() => void create()}>Step 3 — 🔐 Seal message (encrypt)</button>
+        <button type="button" className="btn ghost" onClick={() => void testItYourself()}>▶️ Test it yourself — seal a sample &amp; open recipient view</button>
+        <p className="small">Not sure it works? Tap “Test it yourself”: we seal a sample message and immediately open it as the recipient, so you see the one-time message. Then seal your real message above.</p>
         {note && <p className="note" style={{ marginTop: 12 }}>{note}</p>}
 
         {link && (
           <div className="qrbox">
-            <h3>📷 Send this link / QR — opens once</h3>
+            <h3>Step 4 — Copy link / send QR — opens once</h3>
             {qr && <img src={qr} alt="QR code for one-time sealed message link" width={280} height={280} />}
             <div className="mono">{link}</div>
-            <button className="btn" onClick={() => { navigator.clipboard?.writeText(link); setNote("✅ Link copied. Send it privately" + (mode === "access" ? " — and send the access key separately." : ".")); }}>Copy link</button>
-            <a className="btn ghost" href={link} target="_blank" rel="noreferrer">Open as recipient (test)</a>
+            <button className="btn" onClick={() => { navigator.clipboard?.writeText(link); setNote("✅ Link copied. Send it privately" + (sealedMode === "access" ? " — and send the access key separately." : ".")); }}>Step 4 — Copy link</button>
+            <a className="btn ghost" href={link} target="_blank" rel="noreferrer">Recipient: Open link (test)</a>
             <p className="small"><b>Honest limit:</b> one-time burn works in the receiver&apos;s browser. If someone copies the link before opening, or screenshots the message, no website can stop that — short expiry + access-key mode make misuse much harder.</p>
           </div>
         )}
@@ -211,13 +239,14 @@ export default function MessageModule() {
         <h2>📥 Received a sealed link?</h2>
         <p className="note">Just open the link — this page decrypts it. If the link did not open correctly, paste the full link here:</p>
         <label>Paste full sealed link</label>
-        <input value={paste} onChange={(e) => setPaste(e.target.value)} placeholder="https://…/message#msg=…" />
+        <input value={paste} onChange={(e) => { setPaste(e.target.value); setPasteError(""); }} placeholder="https://…/message#msg=…" />
         <button className="btn green" onClick={() => {
           const hash = paste.includes("#") ? paste.slice(paste.indexOf("#")) : "";
           const inc = parseHash(hash);
-          if (inc) { setNote(""); void openIncoming(inc); window.scrollTo({ top: 0, behavior: "smooth" }); }
-          else setNote("❌ That does not look like a sealed message link.");
-        }}>🔓 Open pasted link</button>
+          if (inc) { setPasteError(""); setRecipientError(""); void openIncoming(inc); window.scrollTo({ top: 0, behavior: "smooth" }); }
+          else setPasteError("❌ That does not look like a sealed message link. Paste the full link, including the part after #.");
+        }}>🔓 Recipient: Open link</button>
+        {pasteError && <div className="bad" role="alert" style={{ marginTop: 12 }}>{pasteError}</div>}
 
         <div className="crypto">
           <h3>🔐 How the lock works</h3>
