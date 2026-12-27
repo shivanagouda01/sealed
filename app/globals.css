@@ -188,3 +188,50 @@ body{font-size:17px;line-height:1.5}
 .recipient-wow,.share-wow{margin:14px 0}
 @media(max-width:820px){.wow-grid{grid-template-columns:1fr 1fr}.anti-oracle{grid-template-columns:1fr}.score-ring b{font-size:46px}.wow-stat b{font-size:40px}}
 @media(max-width:420px){.wow-grid{grid-template-columns:1fr}.wow-stat,.score-ring{min-height:0;padding:16px}.answer-card b{font-size:36px}}
+
+/* Animated home hero */
+.anim-hero{position:relative;overflow:hidden;background:linear-gradient(135deg,#fff 0%,#eef2ff 45%,#ecfdf5 100%)}
+.orb{position:absolute;border-radius:50%;filter:blur(2px);opacity:.55;pointer-events:none;animation:orbFloat 9s ease-in-out infinite}
+.orb-a{width:260px;height:260px;background:radial-gradient(circle,#c7d2fe,transparent 70%);top:-90px;right:8%}
+.orb-b{width:200px;height:200px;background:radial-gradient(circle,#a7f3d0,transparent 70%);bottom:-70px;left:32%;animation-delay:-3s}
+.orb-c{width:140px;height:140px;background:radial-gradient(circle,#ddd6fe,transparent 70%);top:38%;left:-50px;animation-delay:-6s}
+@keyframes orbFloat{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-22px) scale(1.08)}}
+.anim-grid{position:relative;display:grid;grid-template-columns:1.15fr .85fr;gap:24px;align-items:center}
+.anim-title{font-size:clamp(42px,7vw,72px);letter-spacing:-.02em}
+.anim-title span{display:inline-block;animation:wordUp .8s cubic-bezier(.2,.8,.2,1) both}
+.anim-title span:nth-child(2){animation-delay:.12s}.anim-title span:nth-child(4){animation-delay:.28s}.anim-title span:nth-child(5){animation-delay:.4s}
+@keyframes wordUp{from{opacity:0;transform:translateY(26px)}to{opacity:1;transform:none}}
+.grad-word{background:linear-gradient(90deg,#4f46e5,#12805c,#4f46e5);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:wordUp .8s .12s both,gradShift 4s linear infinite}
+@keyframes gradShift{to{background-position:200% 0}}
+.strike-word{position:relative;color:#6b6685}
+.strike-word:after{content:"";position:absolute;left:-2px;right:-2px;top:54%;height:6px;border-radius:99px;background:#d92d20;transform:scaleX(0);transform-origin:left;animation:strikeIn .5s 1s cubic-bezier(.2,.8,.2,1) forwards}
+@keyframes strikeIn{to{transform:scaleX(1)}}
+.pulse-badge{animation:badgePulse 2.4s ease-in-out infinite}
+@keyframes badgePulse{0%,100%{box-shadow:0 0 0 0 rgba(79,70,229,.35)}50%{box-shadow:0 0 0 9px rgba(79,70,229,0)}}
+.reveal{animation:revealUp .85s cubic-bezier(.2,.8,.2,1) both}.r2{animation-delay:.18s}.r3{animation-delay:.32s}.r4{animation-delay:.46s}
+@keyframes revealUp{from{opacity:0;transform:translateY(22px)}to{opacity:1;transform:none}}
+.hero-counters{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:20px}
+.hero-counters div{background:rgba(255,255,255,.88);border:1px solid #ddd6fe;border-radius:16px;padding:12px;text-align:center;box-shadow:0 6px 18px rgba(23,20,43,.06)}
+.hero-counters b{display:block;font-size:34px;line-height:1;color:#4f46e5;font-variant-numeric:tabular-nums}
+.hero-counters span{font-size:12px;font-weight:800;color:#5b5675;line-height:1.3;display:block;margin-top:5px}
+.shield-stage{position:relative;min-height:430px;display:flex;align-items:center;justify-content:center}
+.shield-svg{width:min(270px,62vw);filter:drop-shadow(0 24px 34px rgba(55,48,163,.30));animation:shieldFloat 4.5s ease-in-out infinite;z-index:2}
+@keyframes shieldFloat{0%,100%{transform:translateY(0) rotate(-1deg)}50%{transform:translateY(-14px) rotate(1deg)}}
+.lock-g{transform-origin:100px 130px;animation:lockSnap 3.6s ease-in-out infinite}
+@keyframes lockSnap{0%,55%,100%{transform:translateY(0)}65%{transform:translateY(-5px)}75%{transform:translateY(2px)}}
+.shield-ring{position:absolute;border:2px dashed rgba(79,70,229,.35);border-radius:50%;animation:ringSpin 22s linear infinite}
+.ring1{width:340px;height:340px}.ring2{width:410px;height:410px;animation-direction:reverse;border-color:rgba(18,128,92,.30)}
+@keyframes ringSpin{to{transform:rotate(360deg)}}
+.float-card{position:absolute;z-index:3;background:#fff;border:2px solid #12805c;color:#065f46;border-radius:16px;padding:10px 14px;box-shadow:0 14px 28px rgba(18,128,92,.20);animation:cardFloat 4s ease-in-out infinite}
+.float-card span{display:block;font-size:13px;font-weight:800}.float-card b{font-size:24px;line-height:1.1}
+.fc-yes{top:34px;left:0}.fc-no{top:96px;right:0;animation-delay:-1.3s}.fc-hrv{bottom:86px;right:8px;animation-delay:-2.4s}
+@keyframes cardFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-12px)}}
+.blocked-chip{position:absolute;z-index:3;background:#fef1f0;border:1.5px solid #fda29b;color:#7a271a;font-weight:900;font-size:13px;border-radius:999px;padding:7px 11px;text-decoration:line-through;animation:chipShake 5s ease-in-out infinite}
+.bc1{bottom:128px;left:0}.bc2{bottom:52px;left:18px;animation-delay:-1.6s}.bc3{top:8px;right:34px;animation-delay:-3s}
+@keyframes chipShake{0%,88%,100%{transform:translateX(0)}91%{transform:translateX(-4px)}94%{transform:translateX(4px)}97%{transform:translateX(-2px)}}
+.shield-caption{position:absolute;bottom:0;left:50%;transform:translateX(-50%);white-space:nowrap;background:#17142b;color:#fff;font-weight:900;border-radius:999px;padding:10px 16px;box-shadow:0 10px 24px rgba(23,20,43,.25)}
+.reveal-card{animation:revealUp .85s .55s both}
+.scenario{transition:transform .18s ease,box-shadow .18s ease}a.scenario:hover{transform:translateY(-4px);box-shadow:0 14px 28px rgba(23,20,43,.10)}
+@media(max-width:860px){.anim-grid{grid-template-columns:1fr}.shield-stage{min-height:390px}.hero-counters{grid-template-columns:1fr 1fr}.ring2{width:350px;height:350px}}
+@media(max-width:480px){.anim-title{font-size:44px}.shield-stage{min-height:360px}.shield-svg{width:205px}.ring1{width:270px;height:270px}.ring2{display:none}.fc-yes{left:-4px;top:22px}.fc-no{right:-4px;top:82px}.fc-hrv{right:0;bottom:76px}.bc1{left:-4px;bottom:116px}.bc3{right:8px}.float-card{padding:8px 10px}.float-card b{font-size:19px}.shield-caption{font-size:13px}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}.strike-word:after{transform:scaleX(1)}}

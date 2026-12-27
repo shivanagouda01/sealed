@@ -1,4 +1,5 @@
 import HashRedirect from "./hash-redirect";
+import AnimatedHero from "./animated-hero";
 import { Footer, StepFlow, TopBar } from "./ui";
 
 export default function Page() {
@@ -7,20 +8,8 @@ export default function Page() {
       <HashRedirect />
       <TopBar page="home" />
 
-      <section className="hero judge-hero">
-        <span className="badge">PRIVACY &amp; DATA SOVEREIGNTY · + KLEROS</span>
-        <h1>Share the answer.<br />Not the data.</h1>
-        <p className="problem"><b>Problem:</b> Sharing health data means giving raw sleep, steps, HRV and glucose copies others keep forever.</p>
-        <p className="solution"><b>Solution:</b> Sealed encrypts on your device. You share only approved <b>Yes / No answers</b> — never the raw data.</p>
-        <div className="hero-actions">
-          <a className="btn green" href="/demo">▶ Judge Demo</a>
-          <a className="btn" href="/health">❤️ Health Vault</a>
-          <a className="btn ghost" href="/message">✉️ One-Time Message</a>
-        </div>
-        <p className="small hero-links">
-          Live: <a href="https://sealed-mu.vercel.app/">sealed-mu.vercel.app</a> ·{" "}
-          Code: <a href="https://github.com/shivanagouda01/sealed" target="_blank" rel="noreferrer">github.com/shivanagouda01/sealed</a>
-        </p>
+      <AnimatedHero />
+      <section className="card reveal-card">
         <StepFlow steps={[
           { title: "Health", text: "Encrypted vault, Yes / No share." },
           { title: "Message", text: "One-time secret, burns after reading." },
