@@ -1,9 +1,11 @@
-type Page = "health" | "message" | "kleros";
+type Page = "home" | "health" | "message" | "kleros" | "demo";
 
 const NAV: { id: Page; href: string; label: string }[] = [
-  { id: "health", href: "/", label: "❤️ Health" },
+  { id: "home", href: "/", label: "🏠 Home" },
+  { id: "health", href: "/health", label: "❤️ Health" },
   { id: "message", href: "/message", label: "✉️ Message" },
-  { id: "kleros", href: "/kleros", label: "⚖️ Kleros Agents" },
+  { id: "kleros", href: "/kleros", label: "⚖️ Kleros" },
+  { id: "demo", href: "/demo", label: "▶ Demo" },
 ];
 
 export function TopBar({ page }: { page: Page }) {
@@ -23,9 +25,7 @@ export function Footer() {
   return (
     <footer className="judge-footer">
       <nav className="footnav" aria-label="Footer">
-        <a href="/">❤️ Health</a>
-        <a href="/message">✉️ One-Time Message</a>
-        <a href="/kleros">⚖️ Kleros Agents</a>
+        {NAV.map((n) => <a key={n.id} href={n.href}>{n.label}</a>)}
         <a href="https://github.com/shivanagouda01/sealed" target="_blank" rel="noreferrer">GitHub</a>
       </nav>
       <p>
