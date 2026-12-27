@@ -127,6 +127,9 @@ export default function HealthModule() {
   const [lastShare, setLastShare] = useState<Share | null>(null);
   const [audit, setAudit] = useState<{ at: number; event: string }[]>([]);
   const [shareView, setShareView] = useState<ShareView | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiText, setAiText] = useState("");
+  const [aiStatus, setAiStatus] = useState("");
   const strength = passwordStrength(password);
 
   function logAudit(event: string) {
@@ -326,6 +329,48 @@ export default function HealthModule() {
     logAudit("Proof receipt downloaded for " + r.recipient);
   }
 
+  // Private AI Health Explainer: sends ONLY the approved fixed-question
+  // Yes/No answers to /api/ai. Raw sleep/steps/HRV/glucose/weight, dates and
+  // the vault password never leave this device for the AI. If the AI key is
+  // missing or free quota is finished, a labeled rule-based fallback answers.
+  function aiFallback(answers: Answer[]) {
+    const lines: Record<string, [string, string]> = {
+      "sleep-7h": ["Sleep answer is YES: your 7-day average sleep met the 7-hour fixed question.", "Sleep answer is NO: your 7-day average sleep was under the 7-hour fixed question. A regular sleep time can help."],
+      "steps-8000": ["Steps answer is YES: your 7-day average met the 8,000-step fixed question. Keep moving.", "Steps answer is NO: your 7-day average was under 8,000 steps. Short walks after meals can help."],
+      "hrv-healthy": ["HRV answer is YES: your average met the healthy-HRV fixed question.", "HRV answer is NO: your average was under the healthy-HRV fixed question. Rest and sleep can help recovery."],
+      "glucose-range": ["Glucose answer is YES: your average was inside the fixed in-range question.", "Glucose answer is NO: your average was outside the fixed in-range question. Please discuss personal advice with your doctor."],
+    };
+    return answers.map((a) => lines[a.id]?.[a.result ? 0 : 1] || "").filter(Boolean).join(" ")
+      + " This explanation used only your approved Yes/No answers — the AI never saw your raw health values. This is general information, not medical diagnosis.";
+  }
+  async function explainWithAi() {
+    if (!daysState) return;
+    const answers: Answer[] = FIXED_QUESTIONS.filter((q) => approved.includes(q.id))
+      .map((q) => ({ id: q.id, label: q.label, result: q.test(daysState) }));
+    if (!answers.length) { setAiStatus("⚠️ Approve at least one fixed question above first — only approved Yes/No answers are sent to the AI."); setAiText(""); return; }
+    setAiBusy(true); setAiText(""); setAiStatus("🤖 Asking AI with only " + answers.length + " approved Yes/No answer(s) — 0 raw values sent…");
+    try {
+      const r = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answers: answers.map((a) => ({ id: a.id, result: a.result })), recipient: recipientState }),
+      });
+      const j = await r.json().catch(() => null);
+      if (r.ok && j?.text) {
+        setAiText(String(j.text));
+        setAiStatus("🤖 Real AI reply · model: " + (j.model || "OpenRouter") + " · sent: " + (Array.isArray(j.sent) ? j.sent.join(", ") : "Yes/No only") + " · 0 raw values");
+        logAudit("Private AI explainer used (" + answers.length + " approved Yes/No answers only, 0 raw values)");
+      } else {
+        setAiText(aiFallback(answers));
+        setAiStatus("⚠️ Fallback rule text used — AI error: " + (j?.error || ("HTTP " + r.status)) + ". Still 0 raw values sent.");
+        logAudit("Private AI explainer fallback used (" + answers.length + " approved Yes/No answers only)");
+      }
+    } catch {
+      setAiText(aiFallback(answers));
+      setAiStatus("⚠️ Fallback rule text used — AI route unreachable. Still 0 raw values sent.");
+    } finally { setAiBusy(false); }
+  }
+
   async function judgeDemo() {
     setPassword(DEMO_PASSWORD); setAckLost(true);
     await store(SAMPLE, DEMO_PASSWORD);
@@ -452,6 +497,16 @@ export default function HealthModule() {
                 <p className="small">Answer will be: <b>{q.test(daysState) ? "YES" : "NO"}</b>. {approved.includes(q.id) ? "This answer will be in the encrypted link." : "Not shared unless you tick it."}</p>
               </button>
             ))}
+          </div>
+          <div className="ai-card" id="ai-explainer">
+            <span className="pill" style={{ background: "#ede9fe", color: "#5b21b6" }}>🤖 Private AI Health Explainer</span>
+            <h3>AI explains — but AI never sees your raw data</h3>
+            <p className="note">Tap explain and Sealed sends <b>only your approved Yes/No answers</b> to the AI. Exact sleep, steps, HRV, glucose, weight, dates and your password <b>never leave this device</b> for the AI. The server accepts only fixed-question IDs + Yes/No and builds the prompt itself.</p>
+            <div className="mono">{approved.length ? JSON.stringify({ answers: FIXED_QUESTIONS.filter((q) => approved.includes(q.id)).map((q) => ({ id: q.id, result: q.test(daysState) })) }, null, 1) : "Approve a fixed question above — the exact Yes/No payload sent to AI will show here. Raw values sent: 0."}</div>
+            <button className="btn" disabled={aiBusy || !approved.length} onClick={explainWithAi}>{aiBusy ? "🤖 AI thinking…" : "🤖 Explain my Yes/No answers with AI"}</button>
+            {aiStatus && <p className="small"><b>{aiStatus}</b></p>}
+            {aiText && <div className="ok"><b>AI explanation:</b><p style={{ margin: "8px 0 0", lineHeight: 1.6 }}>{aiText}</p></div>}
+            <p className="small">Honest label: real AI reply via OpenRouter when <b>OPENROUTER_API_KEY</b> is set in Vercel and free quota remains; otherwise labeled fallback rule text. General information only, not medical diagnosis.</p>
           </div>
           <label>Permission expiry</label>
           <select value={expiryH} onChange={(e) => setExpiryH(Number(e.target.value))}><option value={1}>1 hour</option><option value={24}>24 hours</option><option value={168}>7 days</option><option value={720}>30 days</option></select>

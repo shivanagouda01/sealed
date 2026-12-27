@@ -235,3 +235,11 @@ body{font-size:17px;line-height:1.5}
 @media(max-width:860px){.anim-grid{grid-template-columns:1fr}.shield-stage{min-height:390px}.hero-counters{grid-template-columns:1fr 1fr}.ring2{width:350px;height:350px}}
 @media(max-width:480px){.anim-title{font-size:44px}.shield-stage{min-height:360px}.shield-svg{width:205px}.ring1{width:270px;height:270px}.ring2{display:none}.fc-yes{left:-4px;top:22px}.fc-no{right:-4px;top:82px}.fc-hrv{right:0;bottom:76px}.bc1{left:-4px;bottom:116px}.bc3{right:8px}.float-card{padding:8px 10px}.float-card b{font-size:19px}.shield-caption{font-size:13px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}.strike-word:after{transform:scaleX(1)}}
+
+/* Private AI: health explainer + privacy coach */
+.ai-card{border:2px solid #c4b5fd;background:linear-gradient(180deg,#fff,#f5f3ff);border-radius:20px;padding:20px;margin:18px 0}
+.ai-card h3{margin-top:10px;font-size:21px}
+.ai-card .mono{margin:12px 0;color:#5b21b6}
+.ai-card .ok{margin-top:14px}
+.coach-topics{display:flex;flex-wrap:wrap;gap:4px}
+@media(max-width:640px){.ai-card{padding:18px 16px}.coach-topics .btn{width:100%}}

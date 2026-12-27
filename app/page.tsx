@@ -1,5 +1,6 @@
 import HashRedirect from "./hash-redirect";
 import AnimatedHero from "./animated-hero";
+import AiCoach from "./ai-coach";
 import { Footer, StepFlow, TopBar } from "./ui";
 
 export default function Page() {
@@ -24,6 +25,8 @@ export default function Page() {
         <a className="scenario" href="/message"><b>✉️ One-Time Message →</b><p className="small">Encrypt a secret with key-in-link or separate access key. Opens once, then burns in that browser.</p></a>
         <a className="scenario" href="/kleros"><b>⚖️ Kleros Agents →</b><p className="small">AI agents hire, escrow, stake. Dispute ruling decides payment, deposit and reputation.</p></a>
       </section>
+
+      <AiCoach />
 
       <section className="card wow" aria-label="Why Sealed is different">
         <span className="badge">JUDGE WOW · YES / NO ONLY</span>
