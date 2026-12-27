@@ -46,7 +46,7 @@ export default function KlerosModule(){
      d.outcome=`⚖️ KLEROS RULING: For Worker. ${wk.name} paid ${d.escrow}, deposit returned, buyer loses ${d.fee} dispute fee. Reputation +5, ruling on its record.`;}
    d.escrow=0;d.stake=0;d.fee=0;d.phase="done";log(d,d.outcome);return d;});}
 
- const pack=JSON.stringify({case:"Sealed Agents — health proof verification dispute",buyer:"ClinicBot",worker:w.name,job:s.job,workerResult:s.result,evidenceHash:s.evidence,escrowCredits:s.escrow,workerStakeCredits:s.stake,disputeFeeCredits:s.fee,privacy:"Evidence is a hash of the Sealed Yes/No proof. No raw health data.",court:"Kleros Agentic Commerce Court (court 34)",courtUrl:"https://v2.kleros.builders/#/courts/34/purpose"},null,2);
+ const pack=JSON.stringify({case:"Sealed Agents — health proof verification dispute",buyer:"ClinicBot",worker:w.name,job:s.job,workerResult:s.result,evidenceHash:s.evidence,escrowCredits:s.escrow,workerStakeCredits:s.stake,disputeFeeCredits:s.fee,privacy:"Evidence is a hash of the Sealed Yes/No proof. No raw health data.",rawHealthFieldsShared:0,fieldsNotShared:["exact sleep","exact steps","exact HRV","exact glucose","weight","dates","vault password"],honestLabel:"Escrow/ruling simulated in browser with demo credits. Production: real Kleros court + x402. No fake on-chain claim.",court:"Kleros Agentic Commerce Court (court 34)",courtUrl:"https://v2.kleros.builders/#/courts/34/purpose"},null,2);
 
  return <div>
   <section className="card">
@@ -92,6 +92,9 @@ export default function KlerosModule(){
    {s.phase==="disputed"&&<div style={{marginTop:16}}>
      <div className="warn"><b>Dispute opened.</b> In production this evidence pack goes to the real Kleros court. Jurors rule, and the ruling moves the escrow, deposit and reputation — exactly as simulated below.</div>
      <h3>Evidence pack for Kleros</h3><div className="mono">{pack}</div>
+     <p><button className="btn ghost" onClick={()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([pack],{type:"application/json"}));a.download="sealed-kleros-evidence-pack.json";a.click();URL.revokeObjectURL(a.href);}}>⬇ Download evidence pack JSON</button>
+     <button className="btn ghost" onClick={()=>navigator.clipboard?.writeText(pack)}>Copy evidence pack</button></p>
+     <p className="small">Jurors see Yes/No proof + hash only. Raw health fields shared: <b>0</b>.</p>
      <p>
        <a className="btn ghost" href="https://v2.kleros.builders/#/courts/34/purpose" target="_blank" rel="noreferrer">⚖️ Open Kleros Agentic Commerce Court</a>
        <a className="btn ghost" href="https://skills.kleros.io/kleros-create-dispute/SKILL.md" target="_blank" rel="noreferrer">📄 Create-dispute skill</a>

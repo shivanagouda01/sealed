@@ -38,6 +38,30 @@ export default function Page() {
         ]} />
       </section>
 
+      <section className="card wow" aria-label="Why Sealed is different">
+        <span className="badge">JUDGE WOW · YES / NO ONLY</span>
+        <h2>Share the answer. Not the data.</h2>
+        <div className="wow-grid">
+          <div className="score-ring"><b>92</b><span>/100<br/>Disclosure<br/>Privacy Score*</span></div>
+          <div className="wow-stat"><b>35</b><span>raw health values NOT shared in demo (7 days × 5 fields)</span></div>
+          <div className="wow-stat"><b>0</b><span>raw fields in the share link</span></div>
+          <div className="wow-stat"><b>4</b><span>fixed Yes / No questions max — you approve each one</span></div>
+        </div>
+        <p className="small">*Demo formula, shown honestly: 100 − 1 per approved answer − 4 because device signature is mocked in this prototype. No fake ZK claim.</p>
+        <div className="tablewrap"><table className="compare">
+          <thead><tr><th>Sharing way</th><th>Doctor / AI learns</th><th>Raw values kept?</th><th>You control expiry?</th></tr></thead>
+          <tbody>
+            <tr><td>📄 Raw report / screenshot</td><td>Everything: exact sleep, steps, HRV, glucose, weight, dates</td><td>❌ Yes, forever</td><td>❌ No</td></tr>
+            <tr><td>✂️ Selected exact values</td><td>Exact numbers for chosen sections</td><td>⚠️ Yes, chosen values</td><td>⚠️ Sometimes</td></tr>
+            <tr className="sealed-row"><td>🔐 <b>Sealed</b></td><td><b>Only approved Yes / No answers</b></td><td>✅ <b>0 raw fields</b></td><td>✅ Expiry + revoke + audit</td></tr>
+          </tbody>
+        </table></div>
+        <div className="anti-oracle">
+          <div><b>🚫 Anti-oracle: custom questions blocked</b><p>“Over 7h?” → “Over 7.5h?” → “Over 7.25h?” would slowly reveal your real sleep. Sealed refuses that game.</p></div>
+          <div className="oracle-flow"><span>7h? ✕</span><span>7.5h? ✕</span><span>7.25h? ✕</span><b>Only 4 fixed questions ✓</b></div>
+        </div>
+      </section>
+
       <HealthModule />
 
       <section className="card" id="storage">

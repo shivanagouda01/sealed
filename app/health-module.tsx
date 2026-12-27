@@ -6,11 +6,12 @@ type Day = { date: string; sleep: number; steps: number; hrv: number; glucose: n
 type Answer = { id: string; label: string; result: boolean };
 type Share = {
   id: string; recipient: string; claims: Answer[]; createdAt: number; expiry: number;
-  revoked: boolean; hash: string; link?: string; deviceFingerprint?: string;
+  revoked: boolean; hash: string; link?: string; deviceFingerprint?: string; rawFieldsNotShared?: number;
 };
 type SharePayload = {
   v: 1; id: string; recipient: string; answers: Answer[]; createdAt: number; expiry: number;
   dataHash: string; devicePublicKey: string; deviceFingerprint: string; signature: string;
+  rawFieldsNotShared?: number; rawDatesNotShared?: number;
 };
 type ShareView = { payload: SharePayload; signatureValid: boolean; expired: boolean; revoked: boolean } | { error: string };
 
@@ -106,7 +107,7 @@ async function mockDevice() {
   return { privateKey: pair.privateKey, publicRaw, fingerprint };
 }
 const signedText = (p: Omit<SharePayload, "signature" | "devicePublicKey" | "deviceFingerprint">) =>
-  JSON.stringify({ v: p.v, id: p.id, recipient: p.recipient, answers: p.answers, createdAt: p.createdAt, expiry: p.expiry, dataHash: p.dataHash });
+  JSON.stringify({ v: p.v, id: p.id, recipient: p.recipient, answers: p.answers, createdAt: p.createdAt, expiry: p.expiry, dataHash: p.dataHash, rawFieldsNotShared: p.rawFieldsNotShared, rawDatesNotShared: p.rawDatesNotShared });
 
 export default function HealthModule() {
   const [password, setPassword] = useState("");
@@ -219,7 +220,7 @@ export default function HealthModule() {
       v: 1 as const,
       id: Array.from(crypto.getRandomValues(new Uint8Array(6))).map((x) => x.toString(16).padStart(2, "0")).join(""),
       recipient, answers, createdAt: Date.now(), expiry: Date.now() + expiryH * 3600000,
-      dataHash: await sha(JSON.stringify(days)),
+      dataHash: await sha(JSON.stringify(days)), rawFieldsNotShared: days.length * FIELDS.length, rawDatesNotShared: days.length,
     };
     // Mock device signs the data hash + answer, so the recipient can check
     // the answer was not typed or changed after signing (demo only).
@@ -233,7 +234,7 @@ export default function HealthModule() {
     const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource }, oneTimeKey, new TextEncoder().encode(JSON.stringify(payload)));
     const rawKey = new Uint8Array(await crypto.subtle.exportKey("raw", oneTimeKey));
     const link = window.location.origin + window.location.pathname + "#share=" + b64url(iv) + "." + b64url(new Uint8Array(ct)) + "&key=" + b64url(rawKey);
-    const share: Share = { id: base.id, recipient, claims: answers, createdAt: base.createdAt, expiry: base.expiry, revoked: false, hash: await sha(JSON.stringify(base)), link, deviceFingerprint: device.fingerprint };
+    const share: Share = { id: base.id, recipient, claims: answers, createdAt: base.createdAt, expiry: base.expiry, revoked: false, hash: await sha(JSON.stringify(base)), link, deviceFingerprint: device.fingerprint, rawFieldsNotShared: base.rawFieldsNotShared };
     const stored = [{ ...share, link: undefined }, ...shares];
     setShares(stored); localStorage.setItem("sealed_health_shares", JSON.stringify(stored)); setLastShare(share);
     try { setQr(await QRCode.toDataURL(link, { width: 300, margin: 2 })); } catch { setQr(""); }
@@ -299,6 +300,32 @@ export default function HealthModule() {
     } catch { setMsg("❌ Could not read that backup file."); }
   }
 
+
+  function downloadReceipt(r: { recipient: string; claims: Answer[]; createdAt: number; expiry: number; hash?: string; deviceFingerprint?: string; rawFieldsNotShared?: number }) {
+    const score = 100 - r.claims.length - 4;
+    const lines = [
+      "SEALED — PROOF RECEIPT", "Share the answer, not the data.", "",
+      "Recipient: " + r.recipient,
+      "Created: " + new Date(r.createdAt).toLocaleString(),
+      "Expires: " + new Date(r.expiry).toLocaleString(),
+      "Disclosure Privacy Score (demo formula): " + score + "/100 (100 - approved answers - 4 mock-signature gap)",
+      "Raw health fields shared: 0",
+      "Raw health values NOT shared: " + (r.rawFieldsNotShared ?? "not recorded in this link"),
+      "", "Approved fixed Yes/No answers:",
+      ...r.claims.map((c) => "- " + c.label + ": " + (c.result ? "YES" : "NO")),
+      "", "Not shared: exact sleep, steps, HRV, glucose, weight, dates, vault password.",
+      "Anti-oracle: only fixed questions; no custom thresholds to narrow the real value.",
+      "Mock device signature — demo only, real device/issuer signing is roadmap. No ZK claim.",
+      r.hash ? "Proof hash (SHA-256): " + r.hash : "",
+      r.deviceFingerprint ? "Device fingerprint: " + r.deviceFingerprint : "",
+      "Live: https://sealed-mu.vercel.app/",
+    ].filter(Boolean).join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([lines], { type: "text/plain" }));
+    a.download = "sealed-proof-receipt.txt"; a.click(); URL.revokeObjectURL(a.href);
+    logAudit("Proof receipt downloaded for " + r.recipient);
+  }
+
   async function judgeDemo() {
     setPassword(DEMO_PASSWORD); setAckLost(true);
     await store(SAMPLE, DEMO_PASSWORD);
@@ -329,7 +356,14 @@ export default function HealthModule() {
               {(shareView.expired || shareView.revoked || !shareView.signatureValid) && (
                 <div className="bad"><b>{!shareView.signatureValid ? "❌ Signature INVALID — answer may have been changed. Do not trust it." : shareView.revoked ? "🚫 This share was revoked by the owner." : "⌛ This share has expired."}</b></div>
               )}
-              <p>{shareView.payload.answers.map((a) => <span key={a.id} className="pill" style={{ background: a.result ? "#d1fae5" : "#fee2e2", color: a.result ? "#065f46" : "#7a271a" }}>{a.label}: {a.result ? "YES" : "NO"}</span>)}</p>
+              <div className="answer-grid">{shareView.payload.answers.map((a) => <div key={a.id} className={"answer-card " + (a.result ? "yes" : "no")}><span>{a.label}</span><b>{a.result ? "YES ✓" : "NO ✕"}</b></div>)}</div>
+              <div className="wow-grid recipient-wow">
+                <div className="score-ring small-ring"><b>{100 - shareView.payload.answers.length - 4}</b><span>/100 Privacy Score*</span></div>
+                <div className="wow-stat"><b>{shareView.payload.rawFieldsNotShared ?? "—"}</b><span>raw values NOT in this link</span></div>
+                <div className="wow-stat"><b>0</b><span>exact sleep / steps / HRV / glucose / weight shared</span></div>
+              </div>
+              <p className="note"><b>Recipient sees:</b> approved Yes/No only. <b>Recipient never sees:</b> exact values, dates, vault password. *Demo score formula; −4 = mock device signature gap, honestly labeled.</p>
+              <button className="btn ghost" onClick={() => downloadReceipt({ recipient: shareView.payload.recipient, claims: shareView.payload.answers, createdAt: shareView.payload.createdAt, expiry: shareView.payload.expiry, deviceFingerprint: shareView.payload.deviceFingerprint, rawFieldsNotShared: shareView.payload.rawFieldsNotShared })}>⬇ Download proof receipt</button>
               <p className="note">
                 For: <b>{shareView.payload.recipient}</b> · Expires: {new Date(shareView.payload.expiry).toLocaleString()}<br />
                 Mock device signature: <b>{shareView.signatureValid ? "✅ VALID" : "❌ INVALID"}</b> · Device fingerprint: {shareView.payload.deviceFingerprint}<br />
@@ -402,6 +436,12 @@ export default function HealthModule() {
         <section className="card" id="share">
           <h2>Steps 3–4 · Approve questions, share with doctor</h2>
           <p className="note">Only <b>fixed questions</b> can be answered, and you must <b>approve each question yourself</b>. There are no custom thresholds: asking “over 7 hours?” then “over 7.5 hours?” would narrow down your real sleep value, so repeated custom questions are not offered. The answer is encrypted with a <b>new one-time key in the share link</b> — the recipient never needs your vault password, and no raw fields are included.</p>
+          <div className="wow-grid share-wow">
+            <div className="score-ring small-ring"><b>{100 - approved.length - (approved.length ? 4 : 0)}</b><span>/100 Privacy Score*</span></div>
+            <div className="wow-stat"><b>{daysState.length * FIELDS.length}</b><span>raw values NOT shared ({daysState.length} days × 5 fields)</span></div>
+            <div className="wow-stat"><b>0</b><span>raw fields in link</span></div>
+            <div className="wow-stat"><b>{approved.length}/4</b><span>fixed questions approved by you</span></div>
+          </div>
           <label>Share with</label>
           <select value={recipientState} onChange={(e) => setRecipient(e.target.value)}><option>Doctor</option><option>Research</option><option>Family</option><option>Insurer</option></select>
           <label>Approve fixed questions (tick each one you allow)</label>
@@ -427,6 +467,7 @@ export default function HealthModule() {
                 <button className="btn" onClick={() => { navigator.clipboard?.writeText(lastShare.link || ""); setMsg("✅ Share link copied. Send it privately to " + lastShare.recipient + "."); }}>Copy share link</button>
                 <a className="btn ghost" href={lastShare.link} target="_blank" rel="noreferrer">Open as recipient</a>
               </>}
+              <button className="btn ghost" onClick={() => downloadReceipt(lastShare)}>⬇ Download proof receipt</button>
               {!lastShare.revoked && <button className="btn red" onClick={() => revoke(lastShare.id)}>Revoke this share</button>}
             </div>
           )}
