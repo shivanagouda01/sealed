@@ -24,6 +24,7 @@ export default function Page() {
         <a className="scenario" href="/health"><b>❤️ Health Vault →</b><p className="small">Import sleep, steps, HRV, glucose. Encrypt on device. Approve 4 fixed Yes / No questions for doctor or research.</p></a>
         <a className="scenario" href="/message"><b>✉️ One-Time Message →</b><p className="small">Encrypt a secret with key-in-link or separate access key. Opens once, then burns in that browser.</p></a>
         <a className="scenario" href="/kleros"><b>⚖️ Kleros Agents →</b><p className="small">AI agents hire, escrow, stake. Dispute ruling decides payment, deposit and reputation.</p></a>
+        <a className="scenario" href="/autofill"><b>🛡️ Auto-Fill Guard →</b><p className="small">Other sites ask raw sleep, steps, HRV, glucose. Guard auto-detects, blocks raw, offers Yes / No instead.</p></a>
       </section>
 
       <AiCoach />

@@ -1,10 +1,11 @@
-type Page = "home" | "health" | "message" | "kleros" | "demo";
+type Page = "home" | "health" | "message" | "kleros" | "demo" | "autofill";
 
 const NAV: { id: Page; href: string; label: string }[] = [
   { id: "home", href: "/", label: "🏠 Home" },
   { id: "health", href: "/health", label: "❤️ Health" },
   { id: "message", href: "/message", label: "✉️ Message" },
   { id: "kleros", href: "/kleros", label: "⚖️ Kleros" },
+  { id: "autofill", href: "/autofill", label: "🛡️ Guard" },
   { id: "demo", href: "/demo", label: "▶ Demo" },
 ];
 
